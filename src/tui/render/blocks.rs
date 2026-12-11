@@ -28,15 +28,7 @@ pub(super) fn block_lines(
         Block::Thinking { text } => crate::tui::format::render_thinking(text, theme),
         // Assistant output follows the OUTPUT_FORMAT contract; render it as styled lines.
         Block::Assistant { text } => crate::tui::format::render(text, theme),
-        Block::Tool {
-            name,
-            args_preview,
-            summary,
-            status,
-            diff_stats,
-            output,
-            ..
-        } => tool_lines(name, args_preview, summary, status, *diff_stats, output, expand_tools, theme),
+        Block::Tool { .. } => tool_lines(b, expand_tools, theme),
         Block::Footer(text) => vec![Line::from(Span::styled(
             format!("  {text}"),
             theme.muted_style().add_modifier(Modifier::DIM),
@@ -64,17 +56,19 @@ fn user_lines(t: &str, theme: &Theme) -> Vec<Line<'static>> {
 
 /// A tool call: status-glyph head line (so a column of calls scans like a checklist), then the
 /// summary — or the full capped output when expanded (alt+e) — for finished calls.
-fn tool_lines(
-    name: &str,
-    args_preview: &str,
-    summary: &str,
-    status: &ToolStatus,
-    diff_stats: Option<(usize, usize)>,
-    output: &str,
-    expand_tools: bool,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let mut out = vec![tool_head_line(name, args_preview, status, diff_stats, theme)];
+fn tool_lines(b: &Block, expand_tools: bool, theme: &Theme) -> Vec<Line<'static>> {
+    let Block::Tool {
+        name,
+        args_preview,
+        summary,
+        status,
+        diff_stats,
+        output,
+        ..
+    } = b else {
+        return vec![]; // only Block::Tool reaches here (block_lines dispatches on the variant)
+    };
+    let mut out = vec![tool_head_line(name, args_preview, status, *diff_stats, theme)];
     if summary.is_empty() || *status == ToolStatus::Running {
         return out;
     }
