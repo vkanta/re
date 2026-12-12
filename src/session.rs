@@ -93,7 +93,9 @@ impl Store {
                     });
                 }
                 Ok(_) => {} // different cwd
-                Err(e) => tracing::warn!(file = %path.display(), "skipping unreadable session: {e:#}"),
+                Err(e) => {
+                    tracing::warn!(file = %path.display(), "skipping unreadable session: {e:#}")
+                }
             }
         }
         out.sort_by_key(|i| std::cmp::Reverse(i.updated_ms));
@@ -159,18 +161,28 @@ impl Session {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading session {}", path.display()))?;
         let mut lines = text.lines();
-        let meta_line = lines
-            .next()
-            .context("session file is empty")?;
+        let meta_line = lines.next().context("session file is empty")?;
         let meta: Value = serde_json::from_str(meta_line).context("bad meta line")?;
         if meta.get("t").and_then(Value::as_str) != Some("meta") {
             anyhow::bail!("not a session file (no meta line): {}", path.display());
         }
         let meta = SessionMeta {
-            id: meta.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+            id: meta
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
             created_ms: meta.get("created_ms").and_then(Value::as_u64).unwrap_or(0),
-            cwd: meta.get("cwd").and_then(Value::as_str).unwrap_or("").to_string(),
-            model: meta.get("model").and_then(Value::as_str).unwrap_or("").to_string(),
+            cwd: meta
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            model: meta
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         };
 
         let rest: Vec<&str> = lines.collect();
@@ -268,7 +280,9 @@ impl Session {
 
 /// Title for listings: first non-empty line of the first user message, truncated.
 fn derive_title(msgs: &[Value]) -> String {
-    let Some(m) = msgs.iter().find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+    let Some(m) = msgs
+        .iter()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
     else {
         return "(empty)".into();
     };
@@ -296,8 +310,14 @@ pub fn now_ms() -> u64 {
 
 /// New session id: `<millis>-<nanos^pid-hex>` — sortable, collision-proof in practice.
 fn new_id() -> String {
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    format!("{}-{:06x}", d.as_millis(), d.subsec_nanos() ^ std::process::id())
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "{}-{:06x}",
+        d.as_millis(),
+        d.subsec_nanos() ^ std::process::id()
+    )
 }
 
 /// Relative age for display: "just now", "5m ago", "3h ago", "12d ago".
@@ -392,7 +412,8 @@ mod tests {
     fn sync_shrink_rewrites_without_stale_tail() {
         let dir = tmp_dir("shrink");
         let mut s = Session::create(&dir, "/w", "".into()).unwrap();
-        s.sync(&[user_msg("a"), user_msg("b"), user_msg("c")]).unwrap();
+        s.sync(&[user_msg("a"), user_msg("b"), user_msg("c")])
+            .unwrap();
         // A cancelled turn rolls history back to one message.
         s.sync(&[user_msg("a")]).unwrap();
 
@@ -408,8 +429,12 @@ mod tests {
         s.sync(&[user_msg("keep")]).unwrap();
         // Simulate a crash mid-write of the next line.
         use std::io::Write as _;
-        let mut f = std::fs::OpenOptions::new().append(true).open(s.path_for_test()).unwrap();
-        f.write_all(br#"{"v":1,"t":"msg","m":{"role":"user","conte"#).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(s.path_for_test())
+            .unwrap();
+        f.write_all(br#"{"v":1,"t":"msg","m":{"role":"user","conte"#)
+            .unwrap();
 
         let (_, msgs) = Session::load(s.path_for_test()).unwrap();
         assert_eq!(msgs.len(), 1);
@@ -465,7 +490,10 @@ mod tests {
 
     #[test]
     fn derive_title_takes_first_user_line() {
-        let msgs = vec![json!({"role":"assistant","content":"hi"}), user_msg("  \nfix the login bug\nmore")];
+        let msgs = vec![
+            json!({"role":"assistant","content":"hi"}),
+            user_msg("  \nfix the login bug\nmore"),
+        ];
         assert_eq!(derive_title(&msgs), "fix the login bug");
         assert_eq!(derive_title(&[]), "(empty)");
     }

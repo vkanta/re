@@ -1,0 +1,205 @@
+name: Release
+
+# Mirrors pulseengine/synth's release.yml (build matrix, SBOM, docs archive,
+# SHA256SUMS, SLSA provenance, cosign keyless signature, build-env). One run per
+# tag, never cancelled: a cancelled release leaves the release page half-written.
+# Fork guard: the only trigger is a v* tag push, and every job runs only in
+# pulseengine/re, so a fork's tags build and sign nothing. Pull requests never
+# start it. Re-run a failed job from its run page.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The tag must equal the crate version before anything compiles.
+  version-guard:
+    name: Tag matches Cargo.toml
+    if: github.repository == 'pulseengine/re' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF#refs/tags/}"
+          CRATE="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          test "v${CRATE}" = "$VERSION" || { echo "::error::tag $VERSION but Cargo.toml says $CRATE"; exit 1; }
+
+  build-binaries:
+    name: Build ${{ matrix.target }}
+    needs: [version-guard]
+    if: github.repository == 'pulseengine/re'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # The aarch64 Linux worker host runs this one: static, no loader, no glibc floor.
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            musl: true
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            musl: true
+          - target: aarch64-apple-darwin
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: 1.100.0
+          targets: ${{ matrix.target }}
+      # musl-gcc links the target's libc.a; cmake builds aws-lc-sys (rustls' provider).
+      - name: Install musl toolchain
+        if: matrix.musl
+        run: sudo apt-get update && sudo apt-get install -y musl-tools cmake
+      - name: Build re
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      # Read from the ELF, before strip: no PT_INTERP (no loader) and no GLIBC symbol versions.
+      - name: Verify the musl asset is static
+        if: matrix.musl
+        env:
+          BIN: target/${{ matrix.target }}/release/re
+        run: |
+          set -euo pipefail
+          readelf -lW "$BIN" > headers.txt
+          readelf -sW --dyn-syms "$BIN" > symbols.txt
+          if grep -q INTERP headers.txt; then echo "::error::$BIN asks for a loader"; exit 1; fi
+          if grep -q GLIBC_ symbols.txt; then echo "::error::$BIN has a glibc symbol"; exit 1; fi
+      - name: Strip binary
+        run: strip "target/${{ matrix.target }}/release/re"
+      - name: Package archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF#refs/tags/}"
+          ARCHIVE="re-${VERSION}-${TARGET}.tar.gz"
+          mkdir -p staging
+          cp "target/${TARGET}/release/re" staging/
+          cp README.md LICENSE NOTICE staging/
+          tar -czf "$ARCHIVE" -C staging .
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+      # The packaged binary, not the build output: its version equals the tag, and the
+      # worker entry points refuse bad input with exit 2 (each target runs natively).
+      - name: Smoke-test the packaged binary
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF#refs/tags/}"
+          mkdir -p smoke && tar -xzf "$ARCHIVE" -C smoke
+          test "$(./smoke/re --version)" = "re ${VERSION#v}"
+          set +e
+          ./smoke/re worker /nonexistent/task.toml 2>/dev/null; w=$?
+          ./smoke/re exec --model-channel stdio --prompt x 2>/dev/null </dev/null; e=$?
+          set -e
+          test "$w" = 2 && test "$e" = 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binary-${{ matrix.target }}
+          path: ${{ env.ARCHIVE }}
+          retention-days: 7
+
+  create-release:
+    name: Create GitHub Release
+    needs: [build-binaries]
+    if: github.repository == 'pulseengine/re'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: 1.100.0
+      - name: Download all build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Flatten release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find artifacts -type f -name "*.tar.gz" -exec cp {} release-assets/ \;
+          ls -la release-assets/
+      # SBOM and docs archive come before SHA256SUMS so the signature covers them.
+      - name: Install cargo-cyclonedx
+        run: cargo install --locked cargo-cyclonedx
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF#refs/tags/}"
+          BARE="${VERSION#v}"
+          cargo cyclonedx --manifest-path Cargo.toml --format json --spec-version 1.5
+          SBOM_SRC="$(find . -maxdepth 1 -name '*.cdx.json' | head -1)"
+          test -n "$SBOM_SRC" && test -f "$SBOM_SRC"
+          cp "$SBOM_SRC" "release-assets/re-${BARE}.cdx.json"
+      - name: Build the docs archive
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF#refs/tags/}"
+          BARE="${VERSION#v}"
+          tar -czf "release-assets/re-${BARE}-docs.tar.gz" README.md DESIGN.md CHANGELOG.md AGENTS.md
+      - name: Generate SHA256 checksums
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum ./* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Generate SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "release-assets/*.tar.gz"
+      - name: Install cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: 'v2.4.1'
+      - name: Sign SHA256SUMS with cosign (keyless OIDC)
+        run: |
+          set -euo pipefail
+          cd release-assets
+          cosign sign-blob --yes \
+            --bundle SHA256SUMS.txt.cosign.bundle \
+            --output-signature SHA256SUMS.txt.sig \
+            --output-certificate SHA256SUMS.txt.pem \
+            SHA256SUMS.txt
+      - name: Capture build environment
+        run: |
+          set -euo pipefail
+          {
+            echo "rustc: $(rustc --version)"
+            echo "cargo: $(cargo --version)"
+            echo "cosign: $(cosign version 2>&1 | head -1)"
+            echo "runner: $(uname -srm)"
+          } > release-assets/build-env.txt
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF#refs/tags/}"
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" --clobber release-assets/*
+          else
+            gh release create "$VERSION" --title "re $VERSION" --generate-notes release-assets/*
+          fi

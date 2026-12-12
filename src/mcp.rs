@@ -78,7 +78,8 @@ impl McpServer {
             bail!("mcp server `{}` is down", self.name);
         }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let frame = self.encode(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        let frame =
+            self.encode(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         let (tx, rx) = oneshot::channel();
         self.inner.pending.lock().await.insert(id, tx);
         if self.tx.send(frame).is_err() {
@@ -269,7 +270,9 @@ pub async fn connect(cfg: &crate::config::McpServer) -> Result<Arc<McpServer>> {
         Err(e) => {
             tracing::debug!(server = %cfg.name, "ndjson initialize unanswered ({e:#}); retrying with Content-Length framing");
             ndjson_flag.store(false, Ordering::Relaxed);
-            server.request("initialize", init_params, INIT_TIMEOUT).await
+            server
+                .request("initialize", init_params, INIT_TIMEOUT)
+                .await
         }
     };
     match init_result {
@@ -277,9 +280,9 @@ pub async fn connect(cfg: &crate::config::McpServer) -> Result<Arc<McpServer>> {
         Err(e) => bail!("mcp initialize failed for `{}`: {e:#}", cfg.name),
     }
     // notification (no response expected)
-    let _ = server.tx.send(server.encode(
-        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-    ));
+    let _ = server
+        .tx
+        .send(server.encode(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })));
 
     if let Ok(res) = server.request("tools/list", json!({}), INIT_TIMEOUT).await {
         let tools: Vec<McpTool> = res
@@ -381,8 +384,10 @@ impl FrameDecoder {
                     };
                     let line = self.buf.drain(..=nl).collect::<Vec<u8>>();
                     if line.iter().any(|&b| !b.is_ascii_whitespace()) {
-                        out.push(serde_json::from_slice(&line)
-                            .with_context(|| "invalid NDJSON message")?);
+                        out.push(
+                            serde_json::from_slice(&line)
+                                .with_context(|| "invalid NDJSON message")?,
+                        );
                     }
                 }
                 _ => {
@@ -390,8 +395,8 @@ impl FrameDecoder {
                     let Some((hdr_end, sep_len)) = find_terminator(&self.buf) else {
                         break;
                     };
-                    let header = std::str::from_utf8(&self.buf[..hdr_end])
-                        .context("non-utf8 headers")?;
+                    let header =
+                        std::str::from_utf8(&self.buf[..hdr_end]).context("non-utf8 headers")?;
                     let mut content_length: Option<usize> = None;
                     for line in header.lines() {
                         if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {

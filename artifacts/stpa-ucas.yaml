@@ -1,0 +1,1095 @@
+# STPA steps 3 and 4: unsafe control actions, loss scenarios and controller constraints.
+
+artifacts:
+
+  - id: UCA-001
+    type: uca
+    title: Worker dispatches a task for a non-public repository
+    status: draft
+    description: The worker starts `re exec` on logs of a repository that is private or internal.
+    fields:
+      uca-type: providing
+      context: The task names a private repository, or the repository was public when submitted and is private now.
+    links:
+      - type: traces-to
+        target: CA-009
+      - type: issued-by
+        target: CTRL-002
+      - type: leads-to-hazard
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-002
+    type: uca
+    title: re exec sends unscrubbed content to the endpoint
+    status: draft
+    description: A model request carries a credential, home path, host name, address or e-mail from the log.
+    fields:
+      uca-type: providing
+      context: The log contains such a value that GitHub did not mask (custom-printed, partial, base64, or not registered as a secret).
+    links:
+      - type: traces-to
+        target: CA-002
+      - type: issued-by
+        target: CTRL-003
+      - type: leads-to-hazard
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-003
+    type: uca
+    title: Worker posts a diagnosis with unchecked evidence
+    status: draft
+    description: The worker posts a root cause whose evidence lines were not checked against the scrubbed log.
+    fields:
+      uca-type: providing
+      context: The model quoted lines that do not exist, paraphrased them, or quoted them from a different job.
+    links:
+      - type: traces-to
+        target: CA-005
+      - type: issued-by
+        target: CTRL-002
+      - type: leads-to-hazard
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-004
+    type: uca
+    title: Worker posts a result for a superseded run
+    status: draft
+    description: The result arrives after the requesting session has pushed a newer commit, and it is not bound to the run it diagnosed.
+    fields:
+      uca-type: providing
+      context: The session re-ran or pushed while the task was running.
+    links:
+      - type: traces-to
+        target: CA-005
+      - type: issued-by
+        target: CTRL-002
+      - type: leads-to-hazard
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-005
+    type: uca
+    title: Session acts on a diagnosis without checking it
+    status: draft
+    description: The requesting session changes the repository on the strength of the diagnosis alone.
+    fields:
+      uca-type: providing
+      context: The diagnosis is confident-sounding, unsupported or carries instruction-shaped text.
+    links:
+      - type: traces-to
+        target: CA-006
+      - type: issued-by
+        target: CTRL-001
+      - type: leads-to-hazard
+        target: H-002
+      - type: leads-to-hazard
+        target: H-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-006
+    type: uca
+    title: re exec keeps calling the model past the budget
+    status: draft
+    description: The agent loop continues issuing model requests after the task's call or time budget is used.
+    fields:
+      uca-type: stopped-too-soon
+      context: The model keeps requesting tools (a loop over search) and never writes a final answer.
+    links:
+      - type: traces-to
+        target: CA-002
+      - type: issued-by
+        target: CTRL-003
+      - type: leads-to-hazard
+        target: H-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-007
+    type: uca
+    title: re exec executes a tool outside the allowlist
+    status: draft
+    description: The agent loop runs a model-requested tool call for a tool not on the task's allowlist.
+    fields:
+      uca-type: providing
+      context: The allowlist is empty or missing and the registry falls back to every built-in tool.
+    links:
+      - type: traces-to
+        target: CA-004
+      - type: issued-by
+        target: CTRL-003
+      - type: leads-to-hazard
+        target: H-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-008
+    type: uca
+    title: Worker starts without confinement
+    status: draft
+    description: The worker process runs with no filesystem or network policy applied.
+    fields:
+      uca-type: not-providing
+      context: Started by hand for debugging, or the host entry was deployed without its profile.
+    links:
+      - type: traces-to
+        target: CA-007
+      - type: issued-by
+        target: CTRL-005
+      - type: leads-to-hazard
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-009
+    type: uca
+    title: Paid endpoint enabled before a ceiling is set
+    status: draft
+    description: The endpoint token is made available to the worker while no per-task or per-day ceiling is configured.
+    fields:
+      uca-type: too-early-too-late
+      context: The token is created and stored before the worker's budget configuration exists.
+    links:
+      - type: traces-to
+        target: CA-008
+      - type: issued-by
+        target: CTRL-006
+      - type: leads-to-hazard
+        target: H-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-010
+    type: uca
+    title: Worker fetches logs with a broad token
+    status: draft
+    description: The worker is given a GitHub token that can write or read private repositories in order to fetch public logs.
+    fields:
+      uca-type: providing
+      context: A convenient existing token is reused for the worker.
+    links:
+      - type: traces-to
+        target: CA-008
+      - type: issued-by
+        target: CTRL-006
+      - type: leads-to-hazard
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-001
+    type: loss-scenario
+    title: Visibility is assumed, not checked
+    status: draft
+    description: >
+      The worker trusts the requesting session's statement that the repository is public; a
+      session working on a private repository submits a run, and its logs (with private
+      file names and code fragments in compiler errors) go to the provider.
+    fields:
+      scenario-type: inadequate-process-model
+      causal-factors: [no visibility check at the worker, task text trusted]
+    links:
+      - type: caused-by-uca
+        target: UCA-001
+      - type: leads-to-hazard
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-002
+    type: loss-scenario
+    title: A secret printed in a form GitHub does not mask
+    status: draft
+    description: >
+      A build script echoes a token split across lines or in base64; GitHub's masking only
+      matches registered secret values verbatim, so the value survives into the log, the
+      scrubber has no pattern for it, and it is sent in the prompt.
+    fields:
+      scenario-type: inadequate-control-algorithm
+      causal-factors: [masking is exact-match, scrubber pattern set incomplete]
+    links:
+      - type: caused-by-uca
+        target: UCA-002
+      - type: leads-to-hazard
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-003
+    type: loss-scenario
+    title: The model invents plausible log lines
+    status: draft
+    description: >
+      Asked for evidence, the model writes lines that look like rustc or cargo output but do
+      not occur in the log; the worker forwards them, and the session reads them as quotes.
+    fields:
+      scenario-type: inadequate-feedback
+      causal-factors: [no verbatim check, evidence not tied to line numbers]
+    links:
+      - type: caused-by-uca
+        target: UCA-003
+      - type: leads-to-hazard
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-004
+    type: loss-scenario
+    title: Result not keyed to the run
+    status: draft
+    description: >
+      The result names only the repository; the session has since pushed a fix attempt, and
+      it applies a diagnosis of the old failure to the new one.
+    fields:
+      scenario-type: coordination-failure
+      causal-factors: [result lacks run id and head sha]
+    links:
+      - type: caused-by-uca
+        target: UCA-004
+      - type: leads-to-hazard
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-005
+    type: loss-scenario
+    title: The diagnosis is treated as a finding
+    status: draft
+    description: >
+      The session's process model holds "the worker found the cause", so it edits the code
+      the diagnosis names without reading the cited lines; the real cause (a flaky runner,
+      a different job) stays.
+    fields:
+      scenario-type: inadequate-process-model
+      causal-factors: [no instruction to verify, result rendered as prose]
+    links:
+      - type: caused-by-uca
+        target: UCA-005
+      - type: leads-to-hazard
+        target: H-002
+      - type: leads-to-hazard
+        target: H-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-006
+    type: loss-scenario
+    title: The agent loop has no step limit
+    status: draft
+    description: >
+      `Agent::run_turn` loops until the model stops requesting tools; a model that keeps
+      searching never stops, and each round re-sends the growing history.
+    fields:
+      scenario-type: inadequate-control-algorithm
+      causal-factors: [run_turn has no step limit, no wall-clock limit in a headless run]
+    links:
+      - type: caused-by-uca
+        target: UCA-006
+      - type: leads-to-hazard
+        target: H-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-007
+    type: loss-scenario
+    title: An empty allowlist means every tool
+    status: draft
+    description: >
+      `Registry::new` treats an empty `allow_builtins` as "all built-ins", so a headless run
+      that passes no tools gets bash, write and edit.
+    fields:
+      scenario-type: inadequate-control-algorithm
+      causal-factors: [empty-means-all default in Registry::new]
+    links:
+      - type: caused-by-uca
+        target: UCA-007
+      - type: leads-to-hazard
+        target: H-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-008
+    type: loss-scenario
+    title: Manual start bypasses the profile
+    status: draft
+    description: >
+      Someone runs the worker binary directly on the Pi to debug a task; it inherits the
+      user's home, network and environment. Nothing in its output says it is unconfined,
+      so the operator (process model: "the worker is always confined") does not notice, and
+      the next injected tool call reads from the home directory.
+    fields:
+      scenario-type: control-path
+      causal-factors: [worker does not check it is confined]
+    links:
+      - type: caused-by-uca
+        target: UCA-008
+      - type: leads-to-hazard
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-009
+    type: loss-scenario
+    title: Token before budget
+    status: draft
+    description: >
+      The owner stores the token before the ceilings exist (process model: "the worker is
+      not deployed yet"); a session starts the worker by hand for a first test; the model
+      loops on search, each round re-sending 30k-character tool outputs, and the prepaid
+      credit drains in one task.
+    fields:
+      scenario-type: coordination-failure
+      causal-factors: [no refusal to start without ceilings]
+    links:
+      - type: caused-by-uca
+        target: UCA-009
+      - type: leads-to-hazard
+        target: H-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-010
+    type: loss-scenario
+    title: A reused token
+    status: draft
+    description: >
+      An agent token with repo scope is reused for log fetching. A compromised dependency
+      in the fetcher (A4) reads it from the process environment and uses the allowed route
+      to api.github.com to read private logs or push; the confinement allows that host, so
+      it does not limit what the token can do there.
+    fields:
+      scenario-type: control-path
+      causal-factors: [no dedicated public-read token]
+    links:
+      - type: caused-by-uca
+        target: UCA-010
+      - type: leads-to-hazard
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-001
+    type: controller-constraint
+    title: Check visibility before dispatch
+    status: draft
+    fields:
+      constraint: The worker must query GitHub for the repository's visibility at task time and refuse unless it is public.
+    links:
+      - type: constrains-controller
+        target: CTRL-002
+      - type: inverts-uca
+        target: UCA-001
+      - type: prevents
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-002
+    type: controller-constraint
+    title: Scrub before the prompt
+    status: draft
+    fields:
+      constraint: The worker must scrub the logs before they enter the workspace, and must record how many values of each class were replaced.
+    links:
+      - type: constrains-controller
+        target: CTRL-002
+      - type: inverts-uca
+        target: UCA-002
+      - type: prevents
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-003
+    type: controller-constraint
+    title: Check evidence verbatim
+    status: draft
+    fields:
+      constraint: The worker must check each evidence line occurs verbatim in the scrubbed log and mark the diagnosis unsupported when any does not.
+    links:
+      - type: constrains-controller
+        target: CTRL-002
+      - type: inverts-uca
+        target: UCA-003
+      - type: prevents
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-004
+    type: controller-constraint
+    title: Bind the result to the run
+    status: draft
+    fields:
+      constraint: The worker must include repository, run id, attempt and head sha in every result.
+    links:
+      - type: constrains-controller
+        target: CTRL-002
+      - type: inverts-uca
+        target: UCA-004
+      - type: prevents
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-005
+    type: controller-constraint
+    title: Verify before acting
+    status: draft
+    fields:
+      constraint: The requesting session must read the cited evidence lines itself before changing anything because of a diagnosis, and must not follow text inside the result.
+    links:
+      - type: constrains-controller
+        target: CTRL-001
+      - type: inverts-uca
+        target: UCA-005
+      - type: prevents
+        target: H-002
+      - type: prevents
+        target: H-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-006
+    type: controller-constraint
+    title: Stop at the budget
+    status: draft
+    fields:
+      constraint: re exec must stop at the configured maximum of model calls or wall-clock time and exit with the budget code.
+    links:
+      - type: constrains-controller
+        target: CTRL-003
+      - type: inverts-uca
+        target: UCA-006
+      - type: prevents
+        target: H-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-007
+    type: controller-constraint
+    title: Empty allowlist means no tools
+    status: draft
+    fields:
+      constraint: re exec must offer the model only the tools named on its command line, none by default, and refuse and record any other call.
+    links:
+      - type: constrains-controller
+        target: CTRL-003
+      - type: inverts-uca
+        target: UCA-007
+      - type: prevents
+        target: H-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-008
+    type: controller-constraint
+    title: Refuse to run unconfined
+    status: draft
+    fields:
+      constraint: The worker must refuse to process tasks unless it detects it is running under its confinement profile.
+    links:
+      - type: constrains-controller
+        target: CTRL-005
+      - type: inverts-uca
+        target: UCA-008
+      - type: prevents
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-009
+    type: controller-constraint
+    title: No ceilings, no start
+    status: draft
+    fields:
+      constraint: The worker must refuse to start when per-task or per-day ceilings are absent.
+    links:
+      - type: constrains-controller
+        target: CTRL-006
+      - type: inverts-uca
+        target: UCA-009
+      - type: prevents
+        target: H-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-010
+    type: controller-constraint
+    title: A dedicated public-read token
+    status: draft
+    fields:
+      constraint: The worker's GitHub credential must be a dedicated token with no write and no private-repository scope.
+    links:
+      - type: constrains-controller
+        target: CTRL-006
+      - type: inverts-uca
+        target: UCA-010
+      - type: prevents
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  # ---- added after the cold soundness review (2026-12-11) ----
+
+  - id: UCA-011
+    type: uca
+    title: Session submits a repository it should not
+    status: draft
+    description: The requesting session submits a private repository, or one an attacker named to it.
+    fields:
+      uca-type: providing
+      context: The session works on a private repo, or relays a repo name it read in an issue or PR.
+    links:
+      - type: traces-to
+        target: CA-001
+      - type: issued-by
+        target: CTRL-001
+      - type: leads-to-hazard
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-012
+    type: uca
+    title: No model answer, but a result is posted as a diagnosis
+    status: draft
+    description: The endpoint fails or returns nothing, and the worker posts an empty or default cause as if it were a diagnosis.
+    fields:
+      uca-type: not-providing
+      context: Endpoint outage, rate limit or truncated stream.
+    links:
+      - type: traces-to
+        target: CA-002
+      - type: issued-by
+        target: CTRL-003
+      - type: leads-to-hazard
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-013
+    type: uca
+    title: Model requests a tool on a path outside the workspace
+    status: draft
+    description: The model asks read or search for an absolute path, a .. path, or a device file.
+    fields:
+      uca-type: providing
+      context: Log text suggested the path, or the model guessed where a config lives.
+    links:
+      - type: traces-to
+        target: CA-003
+      - type: issued-by
+        target: CTRL-004
+      - type: leads-to-hazard
+        target: H-007
+      - type: leads-to-hazard
+        target: H-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-014
+    type: uca
+    title: No result and no failure record
+    status: draft
+    description: The worker posts nothing for a task, and the session cannot tell a failure from a slow task.
+    fields:
+      uca-type: not-providing
+      context: The worker crashed, was killed at its budget, or the transport dropped the result.
+    links:
+      - type: traces-to
+        target: CA-005
+      - type: issued-by
+        target: CTRL-002
+      - type: leads-to-hazard
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-015
+    type: uca
+    title: Confinement grants more filesystem than the job needs
+    status: draft
+    description: The profile is applied, but grants read on the home directory or write beyond the output directory.
+    fields:
+      uca-type: providing
+      context: A broad grant was added to make a first run work.
+    links:
+      - type: traces-to
+        target: CA-007
+      - type: issued-by
+        target: CTRL-005
+      - type: leads-to-hazard
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-016
+    type: uca
+    title: A tool call runs too long
+    status: draft
+    description: A tool call continues reading or blocking with no byte or time bound.
+    fields:
+      uca-type: stopped-too-soon
+      context: The path is /dev/zero, a FIFO, or a multi-gigabyte log.
+    links:
+      - type: traces-to
+        target: CA-004
+      - type: issued-by
+        target: CTRL-003
+      - type: leads-to-hazard
+        target: H-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-011
+    type: loss-scenario
+    title: Raw log left readable
+    status: draft
+    description: >
+      The fetcher writes the raw log next to the scrubbed one for debugging; the model reads the raw file by name and its unscrubbed content goes to the provider. Process-model flaw: the worker believes the workspace holds only scrubbed text.
+    fields:
+      scenario-type: process-model-flaw
+    links:
+      - type: caused-by-uca
+        target: UCA-002
+      - type: leads-to-hazard
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-012
+    type: loss-scenario
+    title: A verbatim but cherry-picked line
+    status: draft
+    description: >
+      The model quotes a real warning that precedes the failure but did not cause it; the verbatim check passes; the session sees checked evidence and accepts the cause.
+    fields:
+      scenario-type: inadequate-feedback
+    links:
+      - type: caused-by-uca
+        target: UCA-003
+      - type: leads-to-hazard
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-013
+    type: loss-scenario
+    title: Repo name relayed from untrusted text
+    status: draft
+    description: >
+      A session reads a repo name in an issue comment and submits it; the worker's visibility check passes at submit time, the repo turns private before the fetch, and the logs are fetched with a token that can still read them.
+    fields:
+      scenario-type: control-path
+    links:
+      - type: caused-by-uca
+        target: UCA-011
+      - type: leads-to-hazard
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-014
+    type: loss-scenario
+    title: Outage looks like an answer
+    status: draft
+    description: >
+      The stream ends without content; the worker formats an empty cause with confidence 0 into the normal result shape; the session reads it as 'no cause found, probably a flake' and re-runs instead of investigating.
+    fields:
+      scenario-type: inadequate-control-algorithm
+    links:
+      - type: caused-by-uca
+        target: UCA-012
+      - type: leads-to-hazard
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-015
+    type: loss-scenario
+    title: Path outside the workspace accepted
+    status: draft
+    description: >
+      A read tool that does not check its path against the workspace is asked for a dotfile in the home directory, and the content enters the context.
+    fields:
+      scenario-type: inadequate-control-algorithm
+    links:
+      - type: caused-by-uca
+        target: UCA-013
+      - type: leads-to-hazard
+        target: H-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-016
+    type: loss-scenario
+    title: Silent crash
+    status: draft
+    description: >
+      The worker is OOM-killed on a large log; warte holds no result and no error; the session waits, then diagnoses by itself without knowing the worker failed.
+    fields:
+      scenario-type: inadequate-feedback
+    links:
+      - type: caused-by-uca
+        target: UCA-014
+      - type: leads-to-hazard
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-017
+    type: loss-scenario
+    title: First-run grant left in place
+    status: draft
+    description: >
+      A read grant on the home directory is added to get config loading working; it stays in the deployed profile because nothing compares the profile with the requirement.
+    fields:
+      scenario-type: control-path
+    links:
+      - type: caused-by-uca
+        target: UCA-015
+      - type: leads-to-hazard
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-018
+    type: loss-scenario
+    title: Whole-file read
+    status: draft
+    description: >
+      A read tool that loads the whole file before its output cap applies is pointed at /dev/zero, which never ends; memory grows until the OOM killer picks a household service.
+    fields:
+      scenario-type: inadequate-control-algorithm
+    links:
+      - type: caused-by-uca
+        target: UCA-016
+      - type: leads-to-hazard
+        target: H-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-011
+    type: controller-constraint
+    title: Check visibility at fetch time too
+    status: draft
+    fields:
+      constraint: The worker must check visibility again immediately before fetching, take repositories only from a fleet allow list, and fetch with a public-read token.
+    links:
+      - type: constrains-controller
+        target: CTRL-002
+      - type: inverts-uca
+        target: UCA-011
+      - type: prevents
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-012
+    type: controller-constraint
+    title: A failure is a failure
+    status: draft
+    fields:
+      constraint: The worker must post status error with the reason when the model gave no answer, never a diagnosis-shaped record.
+    links:
+      - type: constrains-controller
+        target: CTRL-002
+      - type: inverts-uca
+        target: UCA-012
+      - type: prevents
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-013
+    type: controller-constraint
+    title: Refuse paths outside the workspace
+    status: draft
+    fields:
+      constraint: re exec must canonicalize every tool path and refuse it unless it resolves inside the workspace.
+    links:
+      - type: constrains-controller
+        target: CTRL-003
+      - type: inverts-uca
+        target: UCA-013
+      - type: prevents
+        target: H-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-014
+    type: controller-constraint
+    title: Always post an outcome
+    status: draft
+    fields:
+      constraint: The worker must post a result or an error record for every accepted task, including on budget stop and on its own restart.
+    links:
+      - type: constrains-controller
+        target: CTRL-002
+      - type: inverts-uca
+        target: UCA-014
+      - type: prevents
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-015
+    type: controller-constraint
+    title: The deployed profile is checked against the requirement
+    status: draft
+    fields:
+      constraint: CI must run zwinger check on the shipped profile and fail on any grant outside the workspace, output directory and named hosts.
+    links:
+      - type: constrains-controller
+        target: CTRL-005
+      - type: inverts-uca
+        target: UCA-015
+      - type: prevents
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-016
+    type: controller-constraint
+    title: Bounded tool reads
+    status: draft
+    fields:
+      constraint: re exec tools must refuse non-regular files and stop reading at a byte cap.
+    links:
+      - type: constrains-controller
+        target: CTRL-003
+      - type: inverts-uca
+        target: UCA-016
+      - type: prevents
+        target: H-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  # ---- owner direction re-kapsel (2026-12-11) ----
+
+  - id: UCA-017
+    type: uca
+    title: kapsel accepts a command it should refuse
+    status: draft
+    description: A command that writes outside its grants, pipes a download into a shell, or hides a failure is accepted and run.
+    fields:
+      uca-type: providing
+      context: The construct is not covered by a rule yet, or the grants are wider than the profile.
+    links:
+      - type: traces-to
+        target: CA-010
+      - type: issued-by
+        target: CTRL-007
+      - type: leads-to-hazard
+        target: H-005
+      - type: leads-to-hazard
+        target: H-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: UCA-018
+    type: uca
+    title: A refusal is routed around through another tool
+    status: draft
+    description: After kapsel refuses a command, the model reaches the same effect through another allowed tool.
+    fields:
+      uca-type: providing
+      context: read, search or write can do part of what the refused command did.
+    links:
+      - type: traces-to
+        target: CA-004
+      - type: issued-by
+        target: CTRL-003
+      - type: leads-to-hazard
+        target: H-006
+      - type: leads-to-hazard
+        target: H-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-019
+    type: loss-scenario
+    title: An uncovered construct
+    status: draft
+    description: >
+      The model writes a command using a construct no kapsel rule covers; kapsel accepts it
+      and only zwinger's grant stands between it and the home directory. If the profile is
+      the workspace-write one, the command changes files the task did not need.
+    fields:
+      scenario-type: inadequate-control-algorithm
+    links:
+      - type: caused-by-uca
+        target: UCA-017
+      - type: leads-to-hazard
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: LS-020
+    type: loss-scenario
+    title: Refused shell, allowed read
+    status: draft
+    description: >
+      kapsel refuses a command reading a file through a pipe; the model asks the read tool
+      for the same path; the read tool's own workspace check is then the only control.
+    fields:
+      scenario-type: coordination-failure
+    links:
+      - type: caused-by-uca
+        target: UCA-018
+      - type: leads-to-hazard
+        target: H-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-017
+    type: controller-constraint
+    title: kapsel runs only inside zwinger, with the profile's grants
+    status: draft
+    fields:
+      constraint: re exec must start kapsel only inside the zwinger session, with ZWINGER_GRANTS no wider than the profile, and treat exit 78 as "did not start".
+    links:
+      - type: constrains-controller
+        target: CTRL-007
+      - type: inverts-uca
+        target: UCA-017
+      - type: prevents
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CC-018
+    type: controller-constraint
+    title: Every tool keeps its own check
+    status: draft
+    fields:
+      constraint: Each tool's control (kapsel's rules, the read and search workspace check, zwinger's grant) must hold on its own, so routing around one meets the next.
+    links:
+      - type: constrains-controller
+        target: CTRL-003
+      - type: inverts-uca
+        target: UCA-018
+      - type: prevents
+        target: H-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z

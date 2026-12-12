@@ -2,17 +2,18 @@
 
 mod complete;
 mod editor;
-mod replay;
 mod format;
-mod histsearch;
 mod history;
+mod histsearch;
 mod mention;
 mod queue;
 mod render;
+mod replay;
+mod resume;
 mod scroll;
 mod suggest;
-mod toollabel;
 pub mod theme;
+mod toollabel;
 mod wrap;
 
 use std::path::PathBuf;
@@ -120,7 +121,10 @@ pub struct ModelState {
 
 impl ModelState {
     fn new(provider: impl Into<String>) -> Self {
-        Self { sel: 0, provider: provider.into() }
+        Self {
+            sel: 0,
+            provider: provider.into(),
+        }
     }
 }
 
@@ -182,7 +186,6 @@ pub enum View {
     Login(LoginState),
     Help,
 }
-
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum MsgKind {
@@ -328,7 +331,8 @@ pub async fn run_app(config_override: Option<PathBuf>, new_session: bool) -> Res
     if !new_session && cfg.session.auto_resume {
         if let Some(store) = &sessions_store {
             let cwd = root.to_string_lossy().to_string();
-            for info in store.list(&cwd) { // most recently active first
+            for info in store.list(&cwd) {
+                // most recently active first
                 let path = store.dir().join(format!("{}.jsonl", info.meta.id));
                 match session::Session::load(&path) {
                     Ok((meta, msgs)) if !msgs.is_empty() => {
@@ -351,7 +355,9 @@ pub async fn run_app(config_override: Option<PathBuf>, new_session: bool) -> Res
     // seconds) instead of the sum of all of them. join_all keeps config order, so the
     // sidebar and the tool list read the same as before.
     let connected = futures_util::future::join_all(
-        cfg.mcp.iter().map(|entry| async move { (entry, crate::mcp::connect(entry).await) }),
+        cfg.mcp
+            .iter()
+            .map(|entry| async move { (entry, crate::mcp::connect(entry).await) }),
     )
     .await;
     for (entry, result) in connected {
@@ -456,8 +462,11 @@ pub async fn run_app(config_override: Option<PathBuf>, new_session: bool) -> Res
     let unknown_tools = Registry::unknown_allowed(&cfg.agent.allow_tools);
     if cfg.agent.subagents {
         // Workers get every built-in tool except `task` itself (no recursive spawning).
-        let worker_tools: Vec<String> =
-            builtin_tools.iter().filter(|t| *t != "task").cloned().collect();
+        let worker_tools: Vec<String> = builtin_tools
+            .iter()
+            .filter(|t| *t != "task")
+            .cloned()
+            .collect();
         let model = active_model.clone().unwrap_or_default();
         registry.set_subagents(Arc::new(crate::tools::subagent::SubagentRunner::new(
             root.clone(),
@@ -551,7 +560,9 @@ pub async fn run_app(config_override: Option<PathBuf>, new_session: bool) -> Res
         tokens_this_turn: 0,
         // A resumed conversation starts with an estimated occupancy until the server
         // reports real usage at the next turn boundary.
-        context_tokens: crate::agent::estimate_history_tokens(&resumed_msgs.clone().unwrap_or_default()),
+        context_tokens: crate::agent::estimate_history_tokens(
+            &resumed_msgs.clone().unwrap_or_default(),
+        ),
         compact_pending: false,
         lsp,
         cfg,
@@ -794,7 +805,9 @@ async fn handle_key(app: &mut App, k: KeyEvent) -> Result<Action> {
         View::Help => {
             // Scroll keys move the text; anything else closes, as before.
             match k.code {
-                KeyCode::Up | KeyCode::Char('k') => app.help_scroll = app.help_scroll.saturating_sub(1),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.help_scroll = app.help_scroll.saturating_sub(1)
+                }
                 KeyCode::Down | KeyCode::Char('j') => app.help_scroll += 1,
                 KeyCode::PageUp => app.help_scroll = app.help_scroll.saturating_sub(10),
                 KeyCode::PageDown | KeyCode::Char(' ') => app.help_scroll += 10,
@@ -855,7 +868,12 @@ async fn main_keys(app: &mut App, k: KeyEvent, ctrl: bool) -> Result<Action> {
         // Caret/scroll chords are fully handled here; the plain-key match below would move again.
         if matches!(
             k.code,
-            KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End | KeyCode::Up | KeyCode::Down
+            KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::Up
+                | KeyCode::Down
         ) {
             app.completion.refresh(&app.input, false);
             return Ok(Action::Continue);
@@ -876,8 +894,12 @@ async fn main_keys(app: &mut App, k: KeyEvent, ctrl: bool) -> Result<Action> {
                 // Heights change; force a re-measure on the next draw.
                 app.measure_width = 0;
                 app.status_msg = Some((
-                    if app.thinking_expanded { "thinking: expanded" } else { "thinking: collapsed" }
-                        .into(),
+                    if app.thinking_expanded {
+                        "thinking: expanded"
+                    } else {
+                        "thinking: collapsed"
+                    }
+                    .into(),
                     MsgKind::Info,
                 ));
                 return Ok(Action::Continue);
@@ -886,8 +908,12 @@ async fn main_keys(app: &mut App, k: KeyEvent, ctrl: bool) -> Result<Action> {
                 app.tools_expanded = !app.tools_expanded;
                 app.measure_width = 0;
                 app.status_msg = Some((
-                    if app.tools_expanded { "tool output: expanded" } else { "tool output: collapsed" }
-                        .into(),
+                    if app.tools_expanded {
+                        "tool output: expanded"
+                    } else {
+                        "tool output: collapsed"
+                    }
+                    .into(),
                     MsgKind::Info,
                 ));
                 return Ok(Action::Continue);
@@ -942,6 +968,9 @@ async fn main_keys(app: &mut App, k: KeyEvent, ctrl: bool) -> Result<Action> {
         KeyCode::Enter | KeyCode::Char('\r') | KeyCode::Char('\n')
     );
     if is_enter {
+        if let Some(cmd) = resume::tidy(&app.input.text()) {
+            app.input.set_text(&cmd);
+        }
         if let Some(action) = slash_command(app) {
             return Ok(action);
         }
@@ -1059,7 +1088,8 @@ fn ghost_text(app: &mut App) -> Option<String> {
             return Some(c.to_string());
         }
     }
-    app.suggester.sync(app.prompt_history.revision(), app.prompt_history.prompts());
+    app.suggester
+        .sync(app.prompt_history.revision(), app.prompt_history.prompts());
     app.suggester.suggest(&app.input)
 }
 
@@ -1122,7 +1152,11 @@ fn scroll_to(app: &mut App, row: Option<usize>) {
 }
 
 fn jump_prompt(app: &mut App, forward: bool) {
-    let is_user: Vec<bool> = app.transcript.iter().map(|b| matches!(b, Block::User(_))).collect();
+    let is_user: Vec<bool> = app
+        .transcript
+        .iter()
+        .map(|b| matches!(b, Block::User(_)))
+        .collect();
     match scroll::prompt_jump(&app.block_heights, &is_user, app.view_top, forward) {
         Some(row) => scroll_to(app, Some(row)),
         None if forward => scroll_to(app, None),
@@ -1135,7 +1169,10 @@ fn jump_prompt(app: &mut App, forward: bool) {
 fn slash_command(app: &mut App) -> Option<Action> {
     let text = app.input.text();
     let name = text.trim().strip_prefix('/')?;
-    if !complete::SLASH_COMMANDS.iter().any(|(n, _)| *n == name) || name == "clear" {
+    if !complete::SLASH_COMMANDS.iter().any(|(n, _)| *n == name)
+        || name == "clear"
+        || name == "continue"
+    {
         return None;
     }
     let mut note = None;
@@ -1171,7 +1208,8 @@ fn set_model_suggestions(app: &mut App, on: bool) -> String {
     cancel_model_suggestion(app);
     app.model_ghost.clear();
     if on {
-        "model suggestions on — the model sees what you type and recent messages; Tab accepts".into()
+        "model suggestions on — the model sees what you type and recent messages; Tab accepts"
+            .into()
     } else {
         "model suggestions off".into()
     }
@@ -1214,7 +1252,9 @@ fn schedule_model_suggestion(app: &mut App) {
 /// The pause ended with the input unchanged: ask the model in the background. Errors are
 /// dropped — a missing suggestion is not worth interrupting typing for.
 fn request_model_suggestion(app: &mut App) {
-    let Some(model) = app.active_model.clone() else { return };
+    let Some(model) = app.active_model.clone() else {
+        return;
+    };
     let typed = app.input.text();
     let tail = app.history[app.history.len().saturating_sub(8)..].to_vec();
     let agent = app.agent.clone();
@@ -1263,10 +1303,7 @@ fn cycle_reasoning_effort(app: &mut App) {
         Some(e) => e.next_cycle(),
     };
     app.reasoning_effort = Some(next);
-    app.status_msg = Some((
-        format!("thinking: {}", next.short()),
-        MsgKind::Info,
-    ));
+    app.status_msg = Some((format!("thinking: {}", next.short()), MsgKind::Info));
 }
 
 fn open_next_diff(app: &mut App) {
@@ -1291,7 +1328,11 @@ fn open_next_diff(app: &mut App) {
 
 fn open_history_search(app: &mut App) {
     let results = app.prompt_history.search("", HIST_RESULT_LIMIT);
-    app.view = View::HistorySearch(HistSearchState { query: String::new(), sel: 0, results });
+    app.view = View::HistorySearch(HistSearchState {
+        query: String::new(),
+        sel: 0,
+        results,
+    });
 }
 
 fn history_search_keys(app: &mut App, k: KeyEvent) -> Result<Action> {
@@ -1390,10 +1431,8 @@ fn sessions_keys(app: &mut App, k: KeyEvent) -> Result<Action> {
                 _ => None,
             };
             if app.generating {
-                app.status_msg = Some((
-                    "wait for the current turn to finish".into(),
-                    MsgKind::Error,
-                ));
+                app.status_msg =
+                    Some(("wait for the current turn to finish".into(), MsgKind::Error));
             } else if let Some(info) = info {
                 resume_session(app, info);
             }
@@ -1410,8 +1449,7 @@ fn sessions_keys(app: &mut App, k: KeyEvent) -> Result<Action> {
                             st.list.remove(i);
                             st.sel = st.sel.min(st.list.len().saturating_sub(1));
                             st.pending_delete = None;
-                            app.status_msg =
-                                Some((format!("deleted session {id}"), MsgKind::Info));
+                            app.status_msg = Some((format!("deleted session {id}"), MsgKind::Info));
                         }
                         // A failed delete (e.g. raced with another process) must not kill the TUI.
                         Some(Err(e)) => {
@@ -1428,10 +1466,8 @@ fn sessions_keys(app: &mut App, k: KeyEvent) -> Result<Action> {
                             .as_ref()
                             .is_some_and(|s| s.meta.id == info.meta.id);
                         if is_active {
-                            app.status_msg = Some((
-                                "cannot delete the active session".into(),
-                                MsgKind::Error,
-                            ));
+                            app.status_msg =
+                                Some(("cannot delete the active session".into(), MsgKind::Error));
                         } else {
                             st.pending_delete = Some(st.sel);
                             app.status_msg = Some((
@@ -1445,10 +1481,8 @@ fn sessions_keys(app: &mut App, k: KeyEvent) -> Result<Action> {
         }
         KeyCode::Char('n') if no_ctrl => {
             if app.generating {
-                app.status_msg = Some((
-                    "wait for the current turn to finish".into(),
-                    MsgKind::Error,
-                ));
+                app.status_msg =
+                    Some(("wait for the current turn to finish".into(), MsgKind::Error));
             } else {
                 start_new_session(app);
             }
@@ -1477,7 +1511,13 @@ fn resume_session(app: &mut App, info: session::SessionInfo) {
     let path = store.dir().join(format!("{}.jsonl", info.meta.id));
     match session::Session::load(&path) {
         Ok((meta, msgs)) => {
-            if meta.id == app.session.as_ref().map(|s| s.meta.id.clone()).unwrap_or_default() {
+            if meta.id
+                == app
+                    .session
+                    .as_ref()
+                    .map(|s| s.meta.id.clone())
+                    .unwrap_or_default()
+            {
                 app.view = View::Main; // already the current session
                 return;
             }
@@ -1842,10 +1882,14 @@ fn start_new_session(app: &mut App) {
     if let Some(id) = &app.active_model {
         app.transcript.push(Block::Note(
             NoteKind::Info,
-            format!("model: {id} ({} — `re probe` to check the server)", app.root.display()),
+            format!(
+                "model: {id} ({} — `re probe` to check the server)",
+                app.root.display()
+            ),
         ));
     }
-    app.transcript.push(Block::Note(NoteKind::Info, "new session".into()));
+    app.transcript
+        .push(Block::Note(NoteKind::Info, "new session".into()));
     app.view = View::Main;
 }
 
@@ -1956,14 +2000,20 @@ fn discard_queue(app: &mut App) -> usize {
 fn cancelling_message(dropped: usize) -> String {
     match dropped {
         0 => "cancelling…".to_string(),
-        n => format!("cancelling… {n} queued prompt{} discarded (↑ recalls)", if n == 1 { "" } else { "s" }),
+        n => format!(
+            "cancelling… {n} queued prompt{} discarded (↑ recalls)",
+            if n == 1 { "" } else { "s" }
+        ),
     }
 }
 
 /// alt+↑: pull the newest queued prompt back into the (empty) input to edit it.
 fn dequeue_last(app: &mut App) {
     if !app.input.is_empty() {
-        app.status_msg = Some(("clear the input first (ctrl+c), then alt+↑ pulls a queued prompt back".into(), MsgKind::Info));
+        app.status_msg = Some((
+            "clear the input first (ctrl+c), then alt+↑ pulls a queued prompt back".into(),
+            MsgKind::Info,
+        ));
         return;
     }
     if let Some(t) = app.queue.pop_last() {
@@ -1982,7 +2032,10 @@ async fn drain_queue(app: &mut App) {
             let n = discard_queue(app);
             if n > 0 {
                 app.status_msg = Some((
-                    format!("{n} more queued prompt{} discarded (↑ recalls)", if n == 1 { "" } else { "s" }),
+                    format!(
+                        "{n} more queued prompt{} discarded (↑ recalls)",
+                        if n == 1 { "" } else { "s" }
+                    ),
                     MsgKind::Error,
                 ));
             }
@@ -2014,6 +2067,14 @@ async fn start_turn(app: &mut App, text: String, from_input: bool) -> bool {
         app.at_bottom = true;
         app.status_msg = None;
         return true;
+    }
+
+    if resume::is_continue(&text) && !crate::agent::unanswered(&app.history) {
+        app.status_msg = Some((
+            "nothing to continue: the last turn ended with an answer".into(),
+            MsgKind::Info,
+        ));
+        return false;
     }
 
     // Resolve the model for this request (settings may have changed the server). A pinned
@@ -2053,9 +2114,15 @@ async fn start_turn(app: &mut App, text: String, from_input: bool) -> bool {
     }
 
     app.prompt_history.push(&text);
+    let resuming = resume::is_continue(&text);
     // @path mentions: the model gets the files' contents; the transcript shows what was typed.
     let (model_text, attached) = mention::expand(&text, &app.root);
-    app.transcript.push(Block::User(text.clone()));
+    if resuming {
+        app.transcript
+            .push(Block::Note(NoteKind::Info, resume::CONTINUING.into()));
+    } else {
+        app.transcript.push(Block::User(text.clone()));
+    }
     if let Some(line) = mention::summary(&attached) {
         app.transcript.push(Block::Footer(line));
     }
@@ -2098,10 +2165,16 @@ async fn start_turn(app: &mut App, text: String, from_input: bool) -> bool {
 
     let tx_task = tx.clone(); // run_turn owns this; the outer tx sends Finished
     tokio::spawn(async move {
-        match agent
-            .run_turn(history, &model_text, &cfg_snapshot, tx_task, cancel2)
-            .await
-        {
+        let ran = if resuming {
+            agent
+                .continue_turn(history, &cfg_snapshot, tx_task, cancel2)
+                .await
+        } else {
+            agent
+                .run_turn(history, &model_text, &cfg_snapshot, tx_task, cancel2)
+                .await
+        };
+        match ran {
             Ok((hist, usage, timing)) => {
                 let _ = tx.send(AgentEvent::Finished {
                     usage,
@@ -2139,6 +2212,11 @@ fn apply_agent_event(app: &mut App, ev: AgentEvent) {
                 }
             }
         }
+        // Headless-only events: the TUI meters context and usage its own way, and never sets
+        // a step limit.
+        AgentEvent::Usage { .. } | AgentEvent::StepLimit(_) | AgentEvent::TokenLimit(_) => {}
+        // Mid-turn: save each finished tool round, so a turn that dies later loses none.
+        AgentEvent::Checkpoint(history) => persist_session(app, &history),
         AgentEvent::Quota(q) => {
             match q {
                 Some(q) => {
@@ -2185,7 +2263,12 @@ fn apply_agent_event(app: &mut App, ev: AgentEvent) {
                 output: String::new(),
             });
         }
-        AgentEvent::ToolDone { ok, summary, diff, output } => {
+        AgentEvent::ToolDone {
+            ok,
+            summary,
+            diff,
+            output,
+        } => {
             let pos = (0..app.transcript.len())
                 .rev()
                 .find(|&i| {
@@ -2225,9 +2308,17 @@ fn apply_agent_event(app: &mut App, ev: AgentEvent) {
                 app.status_msg = Some((msg, MsgKind::Error));
             }
         }
-        AgentEvent::Finished { usage, history, timing } => {
+        AgentEvent::Finished {
+            usage,
+            history,
+            timing,
+        } => {
             // Turn boundary: mirror the (always protocol-consistent) history to disk.
             persist_session(app, &history);
+            if crate::agent::unanswered(&history) && !app.cancel.load(Ordering::Relaxed) {
+                app.transcript
+                    .push(Block::Note(NoteKind::Info, resume::HINT.into()));
+            }
             app.history = history;
             // Final throughput so tok/s stays visible after the turn. Preferred source is
             // the agent's decode-only measurement (server usage tokens / streaming time —
@@ -2237,11 +2328,13 @@ fn apply_agent_event(app: &mut App, ev: AgentEvent) {
             let rate = timing.and_then(|(tokens, secs)| {
                 (secs >= MIN_RATE_SECS && tokens > 0).then(|| (tokens as f64 / secs).round() as u64)
             });
-            let rate = rate.or_else(|| app.turn_start.and_then(|t0| {
-                let secs = t0.elapsed().as_secs_f64();
-                (secs >= MIN_RATE_SECS && app.tokens_this_turn > 0)
-                    .then(|| (app.tokens_this_turn as f64 / secs).round() as u64)
-            }));
+            let rate = rate.or_else(|| {
+                app.turn_start.and_then(|t0| {
+                    let secs = t0.elapsed().as_secs_f64();
+                    (secs >= MIN_RATE_SECS && app.tokens_this_turn > 0)
+                        .then(|| (app.tokens_this_turn as f64 / secs).round() as u64)
+                })
+            });
             app.generating = false;
             refresh_quota(app, true);
             // The last thinking block folds now that it's no longer live: heights changed.
@@ -2256,11 +2349,17 @@ fn apply_agent_event(app: &mut App, ev: AgentEvent) {
                 if n > 0 {
                     app.transcript.push(Block::Note(
                         NoteKind::Error,
-                        format!("{n} queued prompt{} not sent because the turn failed (↑ recalls)", if n == 1 { "" } else { "s" }),
+                        format!(
+                            "{n} queued prompt{} not sent because the turn failed (↑ recalls)",
+                            if n == 1 { "" } else { "s" }
+                        ),
                     ));
                 }
             }
-            let elapsed = app.turn_start_for_footer.take().map(|t| t.elapsed().as_secs_f64());
+            let elapsed = app
+                .turn_start_for_footer
+                .take()
+                .map(|t| t.elapsed().as_secs_f64());
             if let Some(text) = turn_footer(usage, rate, elapsed) {
                 app.transcript.push(Block::Footer(text));
             }
@@ -2325,8 +2424,10 @@ fn apply_agent_event(app: &mut App, ev: AgentEvent) {
                         let mut list = load_login_sessions();
                         copilot::upsert_session(&mut list, auth);
                         if let Err(e) = copilot::save_sessions(&p, &list) {
-                            app.status_msg =
-                                Some((format!("login ok but saving failed: {e:#}"), MsgKind::Error));
+                            app.status_msg = Some((
+                                format!("login ok but saving failed: {e:#}"),
+                                MsgKind::Error,
+                            ));
                         }
                     }
                     // Refresh the overlay snapshot even when it was closed meanwhile.
@@ -2341,7 +2442,8 @@ fn apply_agent_event(app: &mut App, ev: AgentEvent) {
                     if let View::Login(st) = &mut app.view {
                         st.waiting = None;
                     }
-                    app.status_msg = Some((format!("login to {label} failed: {e}"), MsgKind::Error));
+                    app.status_msg =
+                        Some((format!("login to {label} failed: {e}"), MsgKind::Error));
                 }
             }
         }
@@ -2365,10 +2467,7 @@ pub(crate) fn gh_context_window(models: &[ModelInfo], active_id: Option<&str>) -
 
 /// The selected *local* model's server-reported window — LM Studio/llmster expose the loaded
 /// instance's `context_length` via `/api/v1/models` — when known.
-pub(crate) fn local_context_window(
-    models: &[ModelInfo],
-    active_id: Option<&str>,
-) -> Option<u64> {
+pub(crate) fn local_context_window(models: &[ModelInfo], active_id: Option<&str>) -> Option<u64> {
     let m = models
         .iter()
         .find(|m| !m.via_copilot && Some(m.id.as_str()) == active_id)?;
@@ -2381,7 +2480,11 @@ pub(crate) fn local_context_window(
 /// auto-compaction stays off rather than guessing. The compaction threshold is a fraction of
 /// this (see README).
 pub(crate) fn context_budget(app: &App) -> u64 {
-    budget_from(app.cfg.model.max_tokens, &app.models, app.active_model.as_deref())
+    budget_from(
+        app.cfg.model.max_tokens,
+        &app.models,
+        app.active_model.as_deref(),
+    )
 }
 
 /// Pure precedence rules behind [`context_budget`] (unit-tested without an App).
@@ -2399,7 +2502,10 @@ fn budget_from(cfg_max_tokens: Option<u32>, models: &[ModelInfo], active_id: Opt
 /// update, lands immediately), an unknown one is appended. Local entries keep their position —
 /// the merged-list order (local first) is what startup and `r` both produce.
 fn merge_model_info(models: &mut Vec<ModelInfo>, info: ModelInfo) {
-    match models.iter().position(|m| m.id == info.id && m.via_copilot == info.via_copilot) {
+    match models
+        .iter()
+        .position(|m| m.id == info.id && m.via_copilot == info.via_copilot)
+    {
         Some(i) => models[i] = info,
         None => models.push(info),
     }
@@ -2450,7 +2556,10 @@ async fn refresh_active_model(app: &mut App) {
             tracing::warn!("model refresh after pin failed ({e:#})");
             let via_copilot = app.models.iter().any(|m| m.via_copilot && m.id == pinned);
             if !via_copilot {
-                app.status_msg = Some((format!("could not refresh model info: {e:#}"), MsgKind::Error));
+                app.status_msg = Some((
+                    format!("could not refresh model info: {e:#}"),
+                    MsgKind::Error,
+                ));
                 return;
             }
         }
@@ -2636,10 +2745,20 @@ fn settings_keys(app: &mut App, k: KeyEvent, ctrl: bool) -> Result<Action> {
             st.sel = (st.sel + 1).min(PROMPT_ROW);
         }
         KeyCode::Left | KeyCode::Right if st.sel == F_THEME => {
-            st.edits[F_THEME] = if st.edits[F_THEME] == "dark" { "light" } else { "dark" }.into();
+            st.edits[F_THEME] = if st.edits[F_THEME] == "dark" {
+                "light"
+            } else {
+                "dark"
+            }
+            .into();
         }
         KeyCode::Left | KeyCode::Right if st.sel == F_AUTO_COMPACT => {
-            st.edits[F_AUTO_COMPACT] = if st.edits[F_AUTO_COMPACT] == "on" { "off" } else { "on" }.into();
+            st.edits[F_AUTO_COMPACT] = if st.edits[F_AUTO_COMPACT] == "on" {
+                "off"
+            } else {
+                "on"
+            }
+            .into();
         }
         KeyCode::Backspace if st.sel < PROMPT_ROW => {
             st.edits[st.sel].pop();
@@ -2810,7 +2929,11 @@ fn diff_keys(app: &mut App, k: KeyEvent) -> Result<Action> {
 fn url_host(url: &str) -> Option<String> {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let host = rest.split(['/', ':']).next()?.trim();
-    if host.is_empty() { None } else { Some(host.to_string()) }
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
 }
 
 async fn models_keys(app: &mut App, k: KeyEvent) -> Result<Action> {
@@ -2855,7 +2978,8 @@ async fn models_keys(app: &mut App, k: KeyEvent) -> Result<Action> {
                     match Config::save(&app.cfg_path, &app.cfg) {
                         Ok(()) => {
                             // [gh] tag confirms a Copilot pin at a glance (also in title bar).
-                            app.status_msg = Some((format!("pinned model {}{tag}", id), MsgKind::Info))
+                            app.status_msg =
+                                Some((format!("pinned model {}{tag}", id), MsgKind::Info))
                         }
                         Err(e) => {
                             app.status_msg = Some((format!("save failed: {e:#}"), MsgKind::Error))
@@ -2976,7 +3100,10 @@ mod tests {
         // The bug this guards: a model already in the list kept its old window because the
         // resolved entry was only appended when absent — so switching to a bigger-window model
         // (or reloading an LM Studio instance) left the context bar on the previous figure.
-        let mut models = vec![mi("qwen4", false, Some(16_384)), mi("gpt-4o", true, Some(128_000))];
+        let mut models = vec![
+            mi("qwen4", false, Some(16_384)),
+            mi("gpt-4o", true, Some(128_000)),
+        ];
         merge_model_info(&mut models, mi("qwen4", false, Some(262_144))); // reloaded instance
         assert_eq!(models.len(), 2, "replaced in place, not appended");
         assert_eq!(gh_context_window(&models, None), None);
@@ -2988,7 +3115,10 @@ mod tests {
         // An id no provider listed yet is appended (start_turn's resolved-only info).
         merge_model_info(&mut models, mi("sonnet-5.5", true, Some(1_000_000)));
         assert_eq!(models.len(), 3);
-        assert_eq!(gh_context_window(&models, Some("sonnet-5.5")), Some(1_000_000));
+        assert_eq!(
+            gh_context_window(&models, Some("sonnet-5.5")),
+            Some(1_000_000)
+        );
     }
 
     #[test]
@@ -3000,7 +3130,10 @@ mod tests {
         // The pin arrives with Copilot's own description of the new model.
         let mut models = models;
         merge_model_info(&mut models, mi("claude-sonnet-5.5", true, Some(200_000)));
-        assert_eq!(budget_from(None, &models, Some("claude-sonnet-5.5")), 200_000);
+        assert_eq!(
+            budget_from(None, &models, Some("claude-sonnet-5.5")),
+            200_000
+        );
     }
 
     #[test]
@@ -3028,14 +3161,23 @@ mod tests {
     #[test]
     fn queue_full_message_names_the_cap_and_the_rule() {
         let m = queue_full_message();
-        assert!(m.contains("3/3") && m.contains("queued prompts are processed"), "{m}");
+        assert!(
+            m.contains("3/3") && m.contains("queued prompts are processed"),
+            "{m}"
+        );
     }
 
     #[test]
     fn cancelling_message_reports_discarded_prompts() {
         assert_eq!(cancelling_message(0), "cancelling…");
-        assert_eq!(cancelling_message(1), "cancelling… 1 queued prompt discarded (↑ recalls)");
-        assert_eq!(cancelling_message(3), "cancelling… 3 queued prompts discarded (↑ recalls)");
+        assert_eq!(
+            cancelling_message(1),
+            "cancelling… 1 queued prompt discarded (↑ recalls)"
+        );
+        assert_eq!(
+            cancelling_message(3),
+            "cancelling… 3 queued prompts discarded (↑ recalls)"
+        );
     }
 
     #[test]
@@ -3079,7 +3221,10 @@ mod tests {
         assert_eq!(e.lines, ["abcd"]);
         let mut e = ed(vec!["ab".into(), "cd".into()], 1, 0);
         e.delete_word_back();
-        assert_eq!((e.lines.clone(), e.row, e.col), (vec!["abcd".to_string()], 0, 2));
+        assert_eq!(
+            (e.lines.clone(), e.row, e.col),
+            (vec!["abcd".to_string()], 0, 2)
+        );
     }
 
     #[test]
@@ -3151,7 +3296,11 @@ mod tests {
         let mut e = ed(vec!["aaaa bbbb cccc".into(), "zzzzzzzzzz".into()], 0, 0);
         e.col = 4; // the hanging space of row 0
         e.move_down_folded(6);
-        assert_eq!((e.row, e.col), (0, 9), "row 1's last char (its hanging space), not row 2's start");
+        assert_eq!(
+            (e.row, e.col),
+            (0, 9),
+            "row 1's last char (its hanging space), not row 2's start"
+        );
         assert_eq!(e.visual_row(6), 1);
     }
 
@@ -3182,21 +3331,51 @@ mod tests {
     }
     #[test]
     fn quota_follow_up_stops_once_the_figure_moved_and_settled() {
-        let q = |used| Some(copilot::Quota { used, limit: 100, unlimited: false });
+        let q = |used| {
+            Some(copilot::Quota {
+                used,
+                limit: 100,
+                unlimited: false,
+            })
+        };
         let late = QUOTA_MIN_FOLLOW;
-        assert!(!quota_settled(q(10), q(10), q(10), late), "unchanged since before the turn: keep going");
+        assert!(
+            !quota_settled(q(10), q(10), q(10), late),
+            "unchanged since before the turn: keep going"
+        );
         assert!(!quota_settled(q(10), q(10), q(12), late), "still moving");
-        assert!(quota_settled(q(10), q(12), q(12), late), "moved and two fetches agree");
-        assert!(!quota_settled(q(10), None, None, late), "failed fetches never count as settled");
-        assert!(quota_settled(None, q(5), q(5), late), "first ever figure counts as a change");
+        assert!(
+            quota_settled(q(10), q(12), q(12), late),
+            "moved and two fetches agree"
+        );
+        assert!(
+            !quota_settled(q(10), None, None, late),
+            "failed fetches never count as settled"
+        );
+        assert!(
+            quota_settled(None, q(5), q(5), late),
+            "first ever figure counts as a change"
+        );
     }
     #[test]
     fn quota_follow_up_never_stops_before_the_minimum_window() {
-        let q = |used| Some(copilot::Quota { used, limit: 100, unlimited: false });
+        let q = |used| {
+            Some(copilot::Quota {
+                used,
+                limit: 100,
+                unlimited: false,
+            })
+        };
         let early = QUOTA_MIN_FOLLOW - std::time::Duration::from_secs(1);
         // An earlier reply's step landed (moved + agreeing) but this reply's may still be due.
-        assert!(!quota_settled(q(10), q(12), q(12), early), "too early to trust a settled figure");
-        assert!(quota_settled(q(10), q(12), q(12), QUOTA_MIN_FOLLOW), "the floor itself is enough");
+        assert!(
+            !quota_settled(q(10), q(12), q(12), early),
+            "too early to trust a settled figure"
+        );
+        assert!(
+            quota_settled(q(10), q(12), q(12), QUOTA_MIN_FOLLOW),
+            "the floor itself is enough"
+        );
         // The window must outlast the measured ~5 min API step (156-311 s).
         assert!(QUOTA_MIN_FOLLOW.as_secs() > 311);
         // And the follow-up list must run past the window, or it could never settle in time.
@@ -3205,9 +3384,18 @@ mod tests {
     }
     #[test]
     fn url_host_extracts_display_hosts() {
-        assert_eq!(url_host("https://acme.ghe.com").as_deref(), Some("acme.ghe.com"));
-        assert_eq!(url_host("https://ghe.corp.io/some/path").as_deref(), Some("ghe.corp.io"));
-        assert_eq!(url_host("http://localhost:1234/v1").as_deref(), Some("localhost"));
+        assert_eq!(
+            url_host("https://acme.ghe.com").as_deref(),
+            Some("acme.ghe.com")
+        );
+        assert_eq!(
+            url_host("https://ghe.corp.io/some/path").as_deref(),
+            Some("ghe.corp.io")
+        );
+        assert_eq!(
+            url_host("http://localhost:1234/v1").as_deref(),
+            Some("localhost")
+        );
         assert_eq!(url_host(""), None);
     }
     /// Regression test for the lost-LSP-update bug. Two defects compounded: (1) the wakeups
@@ -3272,10 +3460,21 @@ mod tests {
         // normal repository, asked from a subdirectory
         std::fs::create_dir_all(base.join("repo/.git")).unwrap();
         std::fs::create_dir_all(base.join("repo/src/deep")).unwrap();
-        std::fs::write(base.join("repo/.git/HEAD"), "ref: refs/heads/feat/IMT-978-x\n").unwrap();
-        assert_eq!(read_branch(&base.join("repo/src/deep")).as_deref(), Some("feat/IMT-978-x"));
+        std::fs::write(
+            base.join("repo/.git/HEAD"),
+            "ref: refs/heads/feat/IMT-978-x\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_branch(&base.join("repo/src/deep")).as_deref(),
+            Some("feat/IMT-978-x")
+        );
         // detached HEAD shows the short commit
-        std::fs::write(base.join("repo/.git/HEAD"), "ac5d54f1c670e9d8000928f6bcf9ee696352a0c7\n").unwrap();
+        std::fs::write(
+            base.join("repo/.git/HEAD"),
+            "ac5d54f1c670e9d8000928f6bcf9ee696352a0c7\n",
+        )
+        .unwrap();
         assert_eq!(read_branch(&base.join("repo")).as_deref(), Some("ac5d54f"));
         // worktree / submodule: `.git` is a file pointing at the real git dir
         std::fs::create_dir_all(base.join("wt")).unwrap();
@@ -3285,7 +3484,10 @@ mod tests {
         assert_eq!(read_branch(&base.join("wt")).as_deref(), Some("main"));
         // not a repository: nothing to show
         std::fs::create_dir_all(base.join("plain")).unwrap();
-        assert_eq!(read_branch(&base.join("plain")).filter(|_| base.join(".git").exists()), None);
+        assert_eq!(
+            read_branch(&base.join("plain")).filter(|_| base.join(".git").exists()),
+            None
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 }

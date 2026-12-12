@@ -20,7 +20,13 @@ pub fn matches(prompt: &str, words: &[String]) -> bool {
 
 /// First line of a prompt with whitespace runs collapsed — what a result row shows.
 pub fn label(prompt: &str) -> String {
-    prompt.lines().next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+    prompt
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Char ranges `[start, end)` of `label` to highlight: every occurrence of every token,
@@ -74,7 +80,10 @@ mod tests {
 
     #[test]
     fn tokens_split_on_non_alphanumerics_and_lowercase() {
-        assert_eq!(tokens("Fix  the-parser_v2!"), ["fix", "the", "parser", "v2"]);
+        assert_eq!(
+            tokens("Fix  the-parser_v2!"),
+            ["fix", "the", "parser", "v2"]
+        );
         assert!(tokens("  -- ").is_empty());
         assert_eq!(tokens("été"), ["été"]);
     }
@@ -84,7 +93,10 @@ mod tests {
         assert!(matches("Fix the Parser", &w("parser fix")));
         assert!(!matches("fix the parser", &w("parser lexer")));
         assert!(matches("anything", &[]));
-        assert!(matches("substring match", &w("string")), "words match inside words");
+        assert!(
+            matches("substring match", &w("string")),
+            "words match inside words"
+        );
     }
 
     #[test]
@@ -95,8 +107,15 @@ mod tests {
 
     #[test]
     fn hit_ranges_mark_every_occurrence_and_merge_overlaps() {
-        assert_eq!(hit_ranges("fix the parser fix", &w("fix")), [(0, 3), (15, 18)]);
-        assert_eq!(hit_ranges("parser", &w("par arse")), [(0, 5)], "overlapping hits merge");
+        assert_eq!(
+            hit_ranges("fix the parser fix", &w("fix")),
+            [(0, 3), (15, 18)]
+        );
+        assert_eq!(
+            hit_ranges("parser", &w("par arse")),
+            [(0, 5)],
+            "overlapping hits merge"
+        );
         assert_eq!(hit_ranges("Fix", &w("fIX")), [(0, 3)], "case-insensitive");
         assert!(hit_ranges("fix", &[]).is_empty());
         assert!(hit_ranges("ab", &w("abcdef")).is_empty());

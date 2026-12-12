@@ -96,7 +96,10 @@ mod tests {
         std::fs::remove_dir(dir.join(FILE_NAME)).unwrap();
         std::fs::write(dir.join(FILE_NAME), b"rule \xff one").unwrap();
         let text = load(&dir).unwrap();
-        assert!(text.starts_with("rule ") && text.ends_with(" one"), "{text}");
+        assert!(
+            text.starts_with("rule ") && text.ends_with(" one"),
+            "{text}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -126,10 +129,20 @@ mod tests {
         assert_eq!(system_prompt("base", &dir, "FORMAT"), "base\n\nFORMAT");
         std::fs::write(dir.join(FILE_NAME), "Use edit for source files.").unwrap();
         let prompt = system_prompt("base", &dir, "FORMAT");
-        assert!(prompt.contains("# Project instructions (AGENTS.md)\n\nUse edit for source files."), "{prompt}");
-        assert!(prompt.starts_with("base") && prompt.ends_with("FORMAT"), "{prompt}");
+        assert!(
+            prompt.contains("# Project instructions (AGENTS.md)\n\nUse edit for source files."),
+            "{prompt}"
+        );
+        assert!(
+            prompt.starts_with("base") && prompt.ends_with("FORMAT"),
+            "{prompt}"
+        );
         std::fs::remove_file(dir.join(FILE_NAME)).unwrap();
-        assert_eq!(system_prompt("base", &dir, "FORMAT"), "base\n\nFORMAT", "removing the file removes the section");
+        assert_eq!(
+            system_prompt("base", &dir, "FORMAT"),
+            "base\n\nFORMAT",
+            "removing the file removes the section"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -139,14 +152,20 @@ mod tests {
         std::fs::write(dir.join(FILE_NAME), "Use edit.").unwrap();
         let first = system_prompt("base", &dir, "FORMAT");
         let second = system_prompt("base", &dir, "FORMAT");
-        assert_eq!(first, second, "nothing volatile (time, counters) may enter the system prompt");
+        assert_eq!(
+            first, second,
+            "nothing volatile (time, counters) may enter the system prompt"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn the_output_contract_stays_last() {
         let with = compose("base  \n", Some("Use edit."), "FORMAT");
-        assert_eq!(with, "base\n\n# Project instructions (AGENTS.md)\n\nUse edit.\n\nFORMAT");
+        assert_eq!(
+            with,
+            "base\n\n# Project instructions (AGENTS.md)\n\nUse edit.\n\nFORMAT"
+        );
         assert!(with.ends_with("FORMAT"));
         // without a file the prompt is exactly what it was before this module existed
         assert_eq!(compose("base  \n", None, "FORMAT"), "base\n\nFORMAT");
@@ -175,7 +194,11 @@ mod wire_tests {
                 if let Some(split) = text.find("\r\n\r\n") {
                     let len = text[..split]
                         .lines()
-                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
                         .unwrap_or(0);
                     if text.len() >= split + 4 + len {
                         break text[split + 4..split + 4 + len].to_string();
@@ -184,7 +207,8 @@ mod wire_tests {
             };
             let _ = tx.send(body);
             let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
             let _ = sock.write_all(format!("{head}{sse}").as_bytes()).await;
             let _ = sock.shutdown().await;
         });
@@ -197,7 +221,11 @@ mod wire_tests {
         let dir = std::env::temp_dir().join("re-test-agents-md-wire");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(FILE_NAME), "Always use the edit tool for source files.").unwrap();
+        std::fs::write(
+            dir.join(FILE_NAME),
+            "Always use the edit tool for source files.",
+        )
+        .unwrap();
 
         let (url, request) = capture_server().await;
         let agent = crate::agent::Agent::new(
@@ -206,21 +234,41 @@ mod wire_tests {
         );
         let cfg = crate::agent::TurnConfig {
             model: "m".into(),
-            params: crate::openai::SamplingParams { temperature: 0.2, top_p: 0.9, top_k: None, max_tokens: Some(8) },
+            params: crate::openai::SamplingParams {
+                temperature: 0.2,
+                top_p: 0.9,
+                top_k: None,
+                max_tokens: Some(8),
+            },
             reasoning_effort: None,
             system_prompt: system_prompt("You are re.", &dir, "FORMAT-CONTRACT"),
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         agent
-            .run_turn(Vec::new(), "hello", &cfg, tx, Arc::new(AtomicBool::new(false)))
+            .run_turn(
+                Vec::new(),
+                "hello",
+                &cfg,
+                tx,
+                Arc::new(AtomicBool::new(false)),
+            )
             .await
             .expect("turn");
 
-        let body: serde_json::Value = serde_json::from_str(&request.await.unwrap()).unwrap();
+        // Bounded: a turn that never sends a request fails here instead of hanging the suite.
+        let request = tokio::time::timeout(std::time::Duration::from_secs(10), request)
+            .await
+            .expect("the turn sent no request within 10 s");
+        let body: serde_json::Value = serde_json::from_str(&request.unwrap()).unwrap();
         let system = body["messages"][0]["content"].as_str().unwrap();
         assert_eq!(body["messages"][0]["role"], "system");
         assert!(system.starts_with("You are re."), "{system}");
-        assert!(system.contains("# Project instructions (AGENTS.md)\n\nAlways use the edit tool for source files."), "{system}");
+        assert!(
+            system.contains(
+                "# Project instructions (AGENTS.md)\n\nAlways use the edit tool for source files."
+            ),
+            "{system}"
+        );
         assert!(system.ends_with("FORMAT-CONTRACT"), "{system}");
         std::fs::remove_dir_all(&dir).ok();
     }

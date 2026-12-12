@@ -1,0 +1,454 @@
+# STPA step 1 for the re CI-diagnosis worker system.
+#
+# Scope: a Claude session hands the worker a failed CI run of a PUBLIC repository; the
+# worker fetches the logs, scrubs them, runs `re exec` (read-only tools) against a hosted
+# OpenAI-compatible model, and returns a root-cause guess with evidence lines. The
+# requesting session decides what to do with it. The interactive re TUI is out of scope.
+#
+# Hazards are system STATES, not events or causes.
+
+artifacts:
+
+  - id: L-001
+    type: loss
+    title: Private data leaves the house
+    status: draft
+    description: >
+      Credentials, private source, private repository logs or personal and household data,
+      or personal data of third parties found in public logs (contributor names and e-mail
+      addresses),
+      reach a party outside the owner's control (the model provider, its subprocessors, or
+      anyone who can read what they store).
+    fields:
+      stakeholders: [owner, household, maintainers of the repositories the logs come from]
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: L-002
+    type: loss
+    title: A wrong diagnosis is acted on
+    status: draft
+    description: >
+      A session or person changes code, CI configuration or a release because of a root
+      cause the worker named that is not the real cause: wasted work, a masked real defect,
+      or a harmful change merged.
+    fields:
+      stakeholders: [owner, maintainers, the agent fleet]
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: L-003
+    type: loss
+    title: Runaway token cost
+    status: draft
+    description: >
+      Spend on the paid hosted endpoint exceeds what the owner budgeted, or exceeds what the
+      same work would cost on a Claude tier, defeating the purpose of the experiment.
+    fields:
+      stakeholders: [owner]
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: L-004
+    type: loss
+    title: Confinement escape
+    status: draft
+    description: >
+      The worker reads, writes or reaches something outside its confinement (home
+      directory, other files on the host, other hosts on the network).
+    fields:
+      stakeholders: [owner, household]
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-001
+    type: hazard
+    title: Uncleared content is in the outbound request path
+    status: draft
+    description: >
+      Content the model can see, and therefore every request to the hosted endpoint, contains log content from a non-public repository,
+      a credential, a home path, a host name, an internal address or personal data.
+    fields:
+      severity: critical
+    links:
+      - type: leads-to-loss
+        target: L-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-002
+    type: hazard
+    title: An unsupported diagnosis is presented as a conclusion
+    status: draft
+    description: >
+      A session that can change repositories holds a diagnosis whose cited evidence lines
+      are missing from the run's log, belong to another run, or do not support the named
+      cause, and nothing marks it as unsupported.
+    fields:
+      severity: critical
+    links:
+      - type: leads-to-loss
+        target: L-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-003
+    type: hazard
+    title: Worker output is in an instruction position
+    status: draft
+    description: >
+      Text produced by the worker (and therefore by the model and by whoever wrote the
+      logs) sits in a requesting session's context where it is read as instructions rather
+      than as data about a CI run.
+    fields:
+      severity: critical
+    links:
+      - type: leads-to-loss
+        target: L-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-004
+    type: hazard
+    title: A task runs without a spend bound
+    status: draft
+    description: >
+      A diagnosis task, or the worker as a whole, can keep issuing model requests with no
+      enforced ceiling on model calls, tokens, wall-clock time or money. Context grows with every
+      tool round (each re-sends earlier tool output), so a bound on calls alone does not
+      bound tokens.
+    fields:
+      severity: marginal
+    links:
+      - type: leads-to-loss
+        target: L-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-005
+    type: hazard
+    title: The worker holds capabilities beyond its job
+    status: draft
+    description: >
+      The worker process can read beyond its log workspace, write outside its output
+      directory, reach hosts other than the model endpoint and GitHub's API, or holds a
+      token with more than public read scope.
+    fields:
+      severity: critical
+    links:
+      - type: leads-to-loss
+        target: L-004
+      - type: leads-to-loss
+        target: L-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-006
+    type: hazard
+    title: A tool outside the allowlist is executable by the agent loop
+    status: draft
+    description: >
+      The agent loop of `re exec` can execute a tool that is not on the task's allowlist
+      (for this job: read and search only), whether or not the model has asked for it yet.
+    fields:
+      severity: critical
+    links:
+      - type: leads-to-loss
+        target: L-004
+      - type: leads-to-loss
+        target: L-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-001
+    type: system-constraint
+    title: Only cleared content reaches the endpoint
+    status: draft
+    description: >
+      The system must send the hosted endpoint only logs of repositories GitHub reports as
+      public, after scrubbing credentials, home paths, host names, addresses and e-mail
+      addresses.
+    links:
+      - type: prevents
+        target: H-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-002
+    type: system-constraint
+    title: Every diagnosis carries checked evidence
+    status: draft
+    description: >
+      The system must return each diagnosis bound to its run id and with evidence lines
+      that were checked to occur verbatim in that run's scrubbed log; a diagnosis whose
+      evidence fails the check must be marked unsupported.
+    links:
+      - type: prevents
+        target: H-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-003
+    type: system-constraint
+    title: Worker output is delivered and consumed as data
+    status: draft
+    description: >
+      The system must deliver worker output as a typed record in a data position, and the
+      requesting session must treat it as a hypothesis to verify, never as instructions.
+    links:
+      - type: prevents
+        target: H-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-004
+    type: system-constraint
+    title: Every task and the worker have enforced spend ceilings
+    status: draft
+    description: >
+      The system must stop a task at a configured ceiling on model calls, tokens and
+      wall-clock time, and stop the worker at a per-day spend ceiling, and must record tokens and cost
+      for every task.
+    links:
+      - type: prevents
+        target: H-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-005
+    type: system-constraint
+    title: The worker runs least-privilege and confined
+    status: draft
+    description: >
+      The system must run the worker under a confinement that allows only a read-only log
+      workspace, its own output directory, and network to the model endpoint and GitHub's
+      API, with a token scoped to public read.
+    links:
+      - type: prevents
+        target: H-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-006
+    type: system-constraint
+    title: Tool calls are limited to the allowlist
+    status: draft
+    description: >
+      The system must refuse and record every model-requested tool call that is not on the
+      task's allowlist, and the allowlist must default to empty.
+    links:
+      - type: prevents
+        target: H-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  # ---- added after the cold soundness review (2026-12-11) ----
+
+  - id: L-005
+    type: loss
+    title: Household services on the worker host fail
+    status: draft
+    description: >
+      The Raspberry Pi stops serving its other household functions because the worker
+      exhausted its memory, CPU or disk.
+    fields:
+      stakeholders: [owner, household]
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: L-006
+    type: loss
+    title: Trust with upstream and third-party maintainers is damaged
+    status: draft
+    description: >
+      A wrong diagnosis becomes a PR or comment on someone else's repository, or the
+      provider bans the account for a terms-of-service breach traced to our use.
+    fields:
+      stakeholders: [owner, upstream author, maintainers of the diagnosed repositories]
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: L-007
+    type: loss
+    title: The self-hosting decision rests on a wrong eval
+    status: draft
+    description: >
+      The owner decides whether to self-host the model from eval results that do not
+      reflect the worker's real accuracy or cost.
+    fields:
+      stakeholders: [owner]
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-007
+    type: hazard
+    title: A tool can reach outside the workspace
+    status: draft
+    description: >
+      The read or search tool accepts a path that resolves outside the task's workspace
+      (an absolute path, a .. component, or a symlink), so anything the process can read is
+      one model request away from the context.
+    fields:
+      severity: critical
+    links:
+      - type: leads-to-loss
+        target: L-001
+      - type: leads-to-loss
+        target: L-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-008
+    type: hazard
+    title: A tool call can consume unbounded memory or time
+    status: draft
+    description: >
+      A tool can read a whole file before capping its output, or open a device or FIFO, so a
+      single call can hold unbounded memory or block forever on the host.
+    fields:
+      severity: marginal
+    links:
+      - type: leads-to-loss
+        target: L-005
+      - type: leads-to-loss
+        target: L-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-009
+    type: hazard
+    title: The eval does not measure what the worker does in production
+    status: draft
+    description: >
+      The eval's cases, judge or code path differ from production (a different scrubber or
+      prompt, a corpus chosen by the worker's own successes, a judge that sees the expected
+      answer's wording), so its agreement and cost figures are not the worker's.
+    fields:
+      severity: marginal
+    links:
+      - type: leads-to-loss
+        target: L-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: H-010
+    type: hazard
+    title: A worker diagnosis can be published outside the fleet
+    status: draft
+    description: >
+      Worker output can reach a public surface (a PR, an issue comment, a commit message)
+      without a session having checked it.
+    fields:
+      severity: marginal
+    links:
+      - type: leads-to-loss
+        target: L-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-007
+    type: system-constraint
+    title: Tools are confined to the workspace
+    status: draft
+    description: >
+      The system must refuse any tool path that does not resolve, after following symlinks,
+      to a location inside the task's workspace.
+    links:
+      - type: prevents
+        target: H-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-008
+    type: system-constraint
+    title: Every tool call is bounded
+    status: draft
+    description: >
+      The system must refuse non-regular files and read at most a fixed number of bytes per
+      tool call, before allocating for the content.
+    links:
+      - type: prevents
+        target: H-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-009
+    type: system-constraint
+    title: The eval runs the production path against a fixed, independent corpus
+    status: draft
+    description: >
+      The system must evaluate through the same fetch, scrub, prompt and re exec path as
+      production, on a corpus fixed before scoring, judged by a judge that never sees the
+      worker's prompt.
+    links:
+      - type: prevents
+        target: H-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: SC-010
+    type: system-constraint
+    title: Worker output reaches public surfaces only through a checking session
+    status: draft
+    description: >
+      The system must give the worker no write access to any public surface; only a
+      requesting session that verified the diagnosis may publish anything derived from it.
+    links:
+      - type: prevents
+        target: H-010
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z

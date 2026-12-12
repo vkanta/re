@@ -150,7 +150,10 @@ impl Editor {
 
     /// Delete from the caret to column `to` (>= caret) on the current line.
     pub fn delete_to(&mut self, to: usize) {
-        let (a, b) = (self.col_byte(self.row, self.col), self.col_byte(self.row, to));
+        let (a, b) = (
+            self.col_byte(self.row, self.col),
+            self.col_byte(self.row, to),
+        );
         if b > a {
             self.lines[self.row].replace_range(a..b, "");
         }
@@ -188,7 +191,10 @@ impl Editor {
             return;
         }
         let from = self.word_left_col();
-        let (a, b) = (self.col_byte(self.row, from), self.col_byte(self.row, self.col));
+        let (a, b) = (
+            self.col_byte(self.row, from),
+            self.col_byte(self.row, self.col),
+        );
         self.lines[self.row].replace_range(a..b, "");
         self.col = from;
     }
@@ -291,4 +297,3 @@ impl Editor {
         self.col = wrap::col_at_cell(&there, row, is_last, x);
     }
 }
-

@@ -60,11 +60,7 @@ pub fn normalize_domain(input: &str) -> Option<String> {
     };
     let url = reqwest::Url::parse(&with_scheme).ok()?;
     let host = url.host_str()?.to_ascii_lowercase();
-    if host.is_empty() {
-        None
-    } else {
-        Some(host)
-    }
+    if host.is_empty() { None } else { Some(host) }
 }
 
 /// True for the public GitHub hosts (everything else counts as enterprise).
@@ -79,7 +75,10 @@ pub fn is_public_github(host: &str) -> bool {
 /// Public → `https://api.githubcopilot.com`; GHE → `https://copilot-api.<domain>`
 /// (a domain that already starts with `copilot-api.` is kept as-is).
 pub fn copilot_base_url(domain: Option<&str>) -> String {
-    match domain.map(str::trim).filter(|d| !d.is_empty() && !is_public_github(d)) {
+    match domain
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && !is_public_github(d))
+    {
         None => "https://api.githubcopilot.com".into(),
         Some(d) => {
             let host = if d.starts_with("copilot-api.") {
@@ -97,7 +96,10 @@ pub fn copilot_base_url(domain: Option<&str>) -> String {
 /// `https://api.<tenant>.ghe.com` (best effort — `[copilot] api_endpoint` overrides the
 /// discovered Copilot endpoint when auto-detection fails).
 pub fn github_api_base(domain: Option<&str>) -> String {
-    match domain.map(str::trim).filter(|d| !d.is_empty() && !is_public_github(d)) {
+    match domain
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && !is_public_github(d))
+    {
         None => "https://api.github.com".into(),
         Some(d) if d.ends_with(".ghe.com") && !d.starts_with("api.") => format!("https://api.{d}"),
         Some(d) => format!("https://{d}/api/v3"),
@@ -107,7 +109,10 @@ pub fn github_api_base(domain: Option<&str>) -> String {
 /// OAuth client id for the device flow: minimal-grant app on github.com, the
 /// GitHub-owned CLI client on enterprise instances (own OAuth registry).
 pub fn client_id_for(domain: Option<&str>) -> &'static str {
-    match domain.map(str::trim).filter(|d| !d.is_empty() && !is_public_github(d)) {
+    match domain
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && !is_public_github(d))
+    {
         None => CLIENT_ID_PUBLIC,
         Some(_) => CLIENT_ID_ENTERPRISE,
     }
@@ -252,7 +257,8 @@ pub fn load_sessions(path: &std::path::Path) -> Result<Vec<StoredAuth>> {
                     .collect())
             } else if v.get("token").is_some() {
                 // Legacy single-login file.
-                let a: StoredAuth = serde_json::from_value(v).context("parsing copilot auth file")?;
+                let a: StoredAuth =
+                    serde_json::from_value(v).context("parsing copilot auth file")?;
                 Ok(vec![a])
             } else {
                 Err(anyhow!("unrecognised copilot auth file {}", path.display()))
@@ -276,7 +282,9 @@ pub fn save_sessions(path: &std::path::Path, sessions: &[StoredAuth]) -> Result<
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let text = serde_json::to_string_pretty(&AuthFile { sessions: sessions.to_vec() })?;
+    let text = serde_json::to_string_pretty(&AuthFile {
+        sessions: sessions.to_vec(),
+    })?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text.as_bytes())?;
     #[cfg(unix)]
@@ -301,7 +309,12 @@ fn same_account(a: Option<&str>, b: Option<&str>) -> bool {
 /// Insert `auth` replacing any login for the same host; the new entry goes last so it
 /// becomes the default when no host is configured.
 pub fn upsert_session(list: &mut Vec<StoredAuth>, auth: StoredAuth) {
-    list.retain(|a| !same_account(a.enterprise_domain.as_deref(), auth.enterprise_domain.as_deref()));
+    list.retain(|a| {
+        !same_account(
+            a.enterprise_domain.as_deref(),
+            auth.enterprise_domain.as_deref(),
+        )
+    });
     list.push(auth);
 }
 
@@ -335,7 +348,10 @@ pub fn pick_session<'a>(list: &'a [StoredAuth], domain: Option<&str>) -> Option<
 /// instance: no domain matches anything (including github.com), an explicit public domain
 /// matches only "no enterprise host", otherwise the hosts must be equal.
 pub fn same_host(domain: Option<&str>, saved_domain: Option<&str>) -> bool {
-    match (domain.map(str::trim).filter(|d| !d.is_empty()), saved_domain) {
+    match (
+        domain.map(str::trim).filter(|d| !d.is_empty()),
+        saved_domain,
+    ) {
         (None, None) | (Some(_), None) => true,
         (Some(d), Some(h)) => normalize_domain(d).as_deref() == Some(h),
         (None, Some(_)) => false,
@@ -362,7 +378,10 @@ pub async fn resolve_token(cfg_token: &str, domain: Option<&str>) -> Result<Stri
     // `gh auth token` (works for github.com and --host <ghe>).
     let mut cmd = tokio::process::Command::new("gh");
     cmd.arg("auth").arg("token");
-    if let Some(d) = domain.map(str::trim).filter(|d| !d.is_empty() && !is_public_github(d)) {
+    if let Some(d) = domain
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && !is_public_github(d))
+    {
         cmd.arg("--host").arg(d);
     }
     if let Ok(out) = cmd.output().await {
@@ -435,7 +454,11 @@ pub async fn connect(
         }
     };
     let github_api = github_api_base(domain.as_deref());
-    Ok(Connection { token, api_base, github_api })
+    Ok(Connection {
+        token,
+        api_base,
+        github_api,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -497,7 +520,10 @@ fn post_form(
         .join("&");
     http.post(url)
         .header("Accept", "application/json")
-        .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
         .body(body)
 }
 
@@ -535,7 +561,10 @@ pub async fn start_device_flow(login_base: &str, client_id: &str) -> Result<Devi
         user_code: field("user_code")?,
         verification_uri: field("verification_uri")?,
         interval: body.get("interval").and_then(Value::as_u64).unwrap_or(5),
-        expires_in: body.get("expires_in").and_then(Value::as_u64).unwrap_or(900),
+        expires_in: body
+            .get("expires_in")
+            .and_then(Value::as_u64)
+            .unwrap_or(900),
     })
 }
 
@@ -567,10 +596,7 @@ where
             &[
                 ("client_id", client_id),
                 ("device_code", code.device_code.as_str()),
-                (
-                    "grant_type",
-                    "urn:ietf:params:oauth:grant-type:device_code",
-                ),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ],
         )
         .send()
@@ -625,7 +651,11 @@ pub struct Quota {
 pub fn parse_quota(json: &Value) -> Option<Quota> {
     let q = json.pointer("/quota_snapshots/premium_interactions")?;
     if q.get("unlimited").and_then(Value::as_bool) == Some(true) {
-        return Some(Quota { used: 0, limit: 0, unlimited: true });
+        return Some(Quota {
+            used: 0,
+            limit: 0,
+            unlimited: true,
+        });
     }
     let limit = q.get("entitlement").and_then(Value::as_f64)?;
     if limit <= 0.0 {
@@ -647,7 +677,10 @@ pub fn parse_quota(json: &Value) -> Option<Quota> {
 /// `GET {github_api}/copilot_internal/user` → premium quota. Best effort: None on any failure.
 pub async fn fetch_quota(token: &str, github_api: &str) -> Option<Quota> {
     let resp = http()
-        .get(format!("{}/copilot_internal/user", github_api.trim_end_matches('/')))
+        .get(format!(
+            "{}/copilot_internal/user",
+            github_api.trim_end_matches('/')
+        ))
         .header("Accept", "application/json")
         .header("Authorization", format!("Bearer {token}"))
         .header("User-Agent", format!("copilot/{CLI_VERSION}"))
@@ -687,14 +720,13 @@ pub async fn list_models(api_base: &str, token: &str) -> Result<Vec<ModelInfo>> 
 /// Full login orchestration for `re auth login`: device flow → endpoint probe.
 /// Returns the credentials to persist. `login_base`/`github_api` default to
 /// github.com unless an enterprise domain is given (tests pass local bases).
-pub async fn login(
-    domain: Option<&str>,
-    login_base: &str,
-    github_api: &str,
-) -> Result<StoredAuth> {
+pub async fn login(domain: Option<&str>, login_base: &str, github_api: &str) -> Result<StoredAuth> {
     let client_id = client_id_for(domain);
     let code = start_device_flow(login_base, client_id).await?;
-    println!("open {} and enter code: {}", code.verification_uri, code.user_code);
+    println!(
+        "open {} and enter code: {}",
+        code.verification_uri, code.user_code
+    );
     let token = poll_device_token(login_base, client_id, &code, |m| {
         println!("{m}");
     })
@@ -703,7 +735,11 @@ pub async fn login(
 
     // Best-effort endpoint discovery (GHE instances may not expose the probe).
     let api_endpoint = detect_api_endpoint(&token, github_api).await;
-    Ok(StoredAuth { token, enterprise_domain: normalize_host(domain), api_endpoint })
+    Ok(StoredAuth {
+        token,
+        enterprise_domain: normalize_host(domain),
+        api_endpoint,
+    })
 }
 
 /// Build the credential to store for a freshly issued token: probe the plan-specific
@@ -712,7 +748,11 @@ pub async fn login(
 /// [`login`] takes an injectable API base for its offline tests instead).
 pub async fn stored_for(token: String, domain: Option<&str>) -> StoredAuth {
     let api_endpoint = detect_api_endpoint(&token, &github_api_base(domain)).await;
-    StoredAuth { token, enterprise_domain: normalize_host(domain), api_endpoint }
+    StoredAuth {
+        token,
+        enterprise_domain: normalize_host(domain),
+        api_endpoint,
+    }
 }
 
 /// The host a login belongs to, normalised: `None` for github.com (and blanks).
@@ -730,7 +770,10 @@ mod tests {
 
     #[test]
     fn domain_normalization() {
-        assert_eq!(normalize_domain("GHE.Corp.example.com").as_deref(), Some("ghe.corp.example.com"));
+        assert_eq!(
+            normalize_domain("GHE.Corp.example.com").as_deref(),
+            Some("ghe.corp.example.com")
+        );
         assert_eq!(
             normalize_domain("https://git.corp.io/some/path/").as_deref(),
             Some("git.corp.io")
@@ -741,7 +784,12 @@ mod tests {
 
     #[test]
     fn public_vs_enterprise_classification() {
-        for h in ["github.com", "www.github.com", "api.github.com", " GitHub.COM "] {
+        for h in [
+            "github.com",
+            "www.github.com",
+            "api.github.com",
+            " GitHub.COM ",
+        ] {
             assert!(is_public_github(h), "{h}");
         }
         assert!(!is_public_github("ghe.corp.io"));
@@ -750,7 +798,10 @@ mod tests {
     #[test]
     fn base_url_derivation() {
         assert_eq!(copilot_base_url(None), "https://api.githubcopilot.com");
-        assert_eq!(copilot_base_url(Some("github.com")), "https://api.githubcopilot.com");
+        assert_eq!(
+            copilot_base_url(Some("github.com")),
+            "https://api.githubcopilot.com"
+        );
         assert_eq!(
             copilot_base_url(Some("ghe.corp.io")),
             "https://copilot-api.ghe.corp.io"
@@ -761,29 +812,61 @@ mod tests {
             "https://copilot-api.ghe.corp.io"
         );
         assert_eq!(github_api_base(None), "https://api.github.com");
-        assert_eq!(github_api_base(Some("ghe.corp.io")), "https://ghe.corp.io/api/v3");
-        assert_eq!(github_api_base(Some("acme.ghe.com")), "https://api.acme.ghe.com");
-        assert_eq!(github_api_base(Some("api.acme.ghe.com")), "https://api.acme.ghe.com/api/v3");
+        assert_eq!(
+            github_api_base(Some("ghe.corp.io")),
+            "https://ghe.corp.io/api/v3"
+        );
+        assert_eq!(
+            github_api_base(Some("acme.ghe.com")),
+            "https://api.acme.ghe.com"
+        );
+        assert_eq!(
+            github_api_base(Some("api.acme.ghe.com")),
+            "https://api.acme.ghe.com/api/v3"
+        );
     }
 
     #[test]
     fn quota_is_parsed_defensively() {
         let j = json!({"quota_snapshots":{"premium_interactions":
             {"entitlement":300,"remaining":158,"unlimited":false}}});
-        assert_eq!(parse_quota(&j), Some(Quota { used: 142, limit: 300, unlimited: false }));
+        assert_eq!(
+            parse_quota(&j),
+            Some(Quota {
+                used: 142,
+                limit: 300,
+                unlimited: false
+            })
+        );
         // overage: remaining below zero → used above the limit
-        let j = json!({"quota_snapshots":{"premium_interactions":{"entitlement":300,"remaining":-12}}});
+        let j =
+            json!({"quota_snapshots":{"premium_interactions":{"entitlement":300,"remaining":-12}}});
         assert_eq!(parse_quota(&j).map(|q| q.used), Some(312));
         let j = json!({"quota_snapshots":{"premium_interactions":{"unlimited":true}}});
         assert!(parse_quota(&j).unwrap().unlimited);
         // token-based billing: the exact credits_used wins over the derived figure
         let j = json!({"quota_snapshots":{"premium_interactions":
             {"entitlement":50000,"remaining":42551,"credits_used":7449,"quota_remaining":42551.3}}});
-        assert_eq!(parse_quota(&j), Some(Quota { used: 7449, limit: 50000, unlimited: false }));
+        assert_eq!(
+            parse_quota(&j),
+            Some(Quota {
+                used: 7449,
+                limit: 50000,
+                unlimited: false
+            })
+        );
         // no quota / zero entitlement / missing fields → nothing to show
         assert_eq!(parse_quota(&json!({})), None);
-        assert_eq!(parse_quota(&json!({"quota_snapshots":{"premium_interactions":{"entitlement":0,"remaining":0}}})), None);
-        assert_eq!(parse_quota(&json!({"quota_snapshots":{"premium_interactions":{"entitlement":10}}})), None);
+        assert_eq!(
+            parse_quota(
+                &json!({"quota_snapshots":{"premium_interactions":{"entitlement":0,"remaining":0}}})
+            ),
+            None
+        );
+        assert_eq!(
+            parse_quota(&json!({"quota_snapshots":{"premium_interactions":{"entitlement":10}}})),
+            None
+        );
     }
 
     #[test]
@@ -821,12 +904,18 @@ mod tests {
         );
         // missing / malformed → None (best effort)
         assert_eq!(parse_account_endpoint(&json!({})), None);
-        assert_eq!(parse_account_endpoint(&json!({"endpoints": {"api": "http://x"}})), None);
+        assert_eq!(
+            parse_account_endpoint(&json!({"endpoints": {"api": "http://x"}})),
+            None
+        );
     }
 
     #[test]
     fn url_validation() {
-        assert_eq!(normalize_https_url("https://a.io/x/"), Some("https://a.io/x".into()));
+        assert_eq!(
+            normalize_https_url("https://a.io/x/"),
+            Some("https://a.io/x".into())
+        );
         assert_eq!(normalize_https_url("http://a.io"), None);
         assert_eq!(normalize_https_url("not a url"), None);
     }
@@ -837,8 +926,14 @@ mod tests {
             classify_poll(&json!({"access_token": "gho_x"})),
             PollOutcome::Success(t) if t == "gho_x"
         ));
-        assert_eq!(classify_poll(&json!({"error": "authorization_pending"})), PollOutcome::Pending);
-        assert_eq!(classify_poll(&json!({"error": "slow_down"})), PollOutcome::SlowDown);
+        assert_eq!(
+            classify_poll(&json!({"error": "authorization_pending"})),
+            PollOutcome::Pending
+        );
+        assert_eq!(
+            classify_poll(&json!({"error": "slow_down"})),
+            PollOutcome::SlowDown
+        );
         assert!(matches!(
             classify_poll(&json!({"error": "expired_token"})),
             PollOutcome::Fatal(e) if e == "expired_token"
@@ -863,7 +958,7 @@ mod tests {
         assert_eq!(models[0].display_name, "GPT-4o");
         assert_eq!(models[0].context_length, Some(128_000));
         assert_eq!(models[1].display_name, "claude-sonnet-4.5"); // empty name → id
-        assert_eq!(models[1].context_length, Some(200_000));     // max_input_tokens fallback
+        assert_eq!(models[1].context_length, Some(200_000)); // max_input_tokens fallback
         assert_eq!(models[2].context_length, None);
         assert!(models.iter().all(|m| m.loaded));
         // No supported_endpoints in the fixture → flagged unusable (conservative default).
@@ -914,7 +1009,10 @@ mod tests {
         // An empty list removes the file rather than writing an empty one.
         save_sessions(&path, &[]).unwrap();
         assert!(!path.exists());
-        assert!(load_sessions(&path).unwrap().is_empty(), "a missing file is no sessions");
+        assert!(
+            load_sessions(&path).unwrap().is_empty(),
+            "a missing file is no sessions"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -950,22 +1048,34 @@ mod tests {
         // No host configured → the most recent login wins.
         assert_eq!(pick_session(&list, None).unwrap().token, "gho_ghe2");
         // Explicit hosts pick their own session (github.com matches the hostless entry).
-        assert_eq!(pick_session(&list, Some("github.com")).unwrap().token, "gho_pub");
-        assert_eq!(pick_session(&list, Some("ghe.corp.io")).unwrap().token, "gho_ghe2");
+        assert_eq!(
+            pick_session(&list, Some("github.com")).unwrap().token,
+            "gho_pub"
+        );
+        assert_eq!(
+            pick_session(&list, Some("ghe.corp.io")).unwrap().token,
+            "gho_ghe2"
+        );
         assert!(pick_session(&list, Some("other.corp.io")).is_none());
         // Removal is host-exact: github.com never loses to a GHE request.
         assert!(remove_session(&mut list, Some("ghe.corp.io")));
         assert!(!remove_session(&mut list, Some("ghe.corp.io")));
         assert_eq!(list.len(), 1);
-        assert!(remove_session(&mut list, None), "github.com session removed");
+        assert!(
+            remove_session(&mut list, None),
+            "github.com session removed"
+        );
         assert!(list.is_empty());
     }
 
     #[test]
     fn identity_headers_carry_cli_version() {
         let h = identity_headers("copilot-chat");
-        assert!(h.contains(&(  "User-Agent".into(), format!("copilot/{CLI_VERSION}"))));
-        assert!(h.iter().any(|(k, v)| k == "Copilot-Integration-Id" && v == "copilot-chat"));
+        assert!(h.contains(&("User-Agent".into(), format!("copilot/{CLI_VERSION}"))));
+        assert!(
+            h.iter()
+                .any(|(k, v)| k == "Copilot-Integration-Id" && v == "copilot-chat")
+        );
         assert!(h.iter().any(|(k, _)| k == "Openai-Intent"));
     }
 }

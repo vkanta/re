@@ -73,7 +73,11 @@ mod tests {
         assert_eq!(PromptQueue::CAP, 3);
         assert_eq!(q.push("d".into()), Err(Full));
         assert_eq!(q.len(), 3);
-        assert_eq!(q.take_all(), ["a", "b", "c"], "the refused prompt was not stored");
+        assert_eq!(
+            q.take_all(),
+            ["a", "b", "c"],
+            "the refused prompt was not stored"
+        );
     }
 
     #[test]

@@ -1,0 +1,9 @@
+name: planted
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  planted:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4

@@ -1,0 +1,5 @@
+{"baseline": {"result": "success", "outputs": {}},
+ "classify": {"result": "success", "outputs": {"run_all": "false", "build": "true"}},
+ "ci": {"result": "skipped", "outputs": {}},
+ "rivet": {"result": "success", "outputs": {}},
+ "controls": {"result": "success", "outputs": {}}}

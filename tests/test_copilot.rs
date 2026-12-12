@@ -131,7 +131,10 @@ async fn copilot_full_round_trip_offline() {
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    assert!(line.starts_with("READY "), "fake server did not announce: {line:?}");
+    assert!(
+        line.starts_with("READY "),
+        "fake server did not announce: {line:?}"
+    );
     let port: u16 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
     let base = format!("http://127.0.0.1:{port}");
 
@@ -188,12 +191,18 @@ async fn copilot_full_round_trip_offline() {
 /// GHE logins must use the GitHub-owned CLI client id and `copilot-api.<domain>`.
 #[test]
 fn enterprise_wire_contract() {
-    assert_eq!(re::copilot::client_id_for(Some("ghe.corp.io")), re::copilot::CLIENT_ID_ENTERPRISE);
+    assert_eq!(
+        re::copilot::client_id_for(Some("ghe.corp.io")),
+        re::copilot::CLIENT_ID_ENTERPRISE
+    );
     assert_eq!(
         re::copilot::copilot_base_url(Some("ghe.corp.io")),
         "https://copilot-api.ghe.corp.io"
     );
     // Chat surface differs from discovery surface (orgs gate premium models per client).
     let chat = re::copilot::identity_headers("copilot-chat");
-    assert!(chat.iter().any(|(k, v)| k == "Copilot-Integration-Id" && v == "copilot-chat"));
+    assert!(
+        chat.iter()
+            .any(|(k, v)| k == "Copilot-Integration-Id" && v == "copilot-chat")
+    );
 }

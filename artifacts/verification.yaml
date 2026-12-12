@@ -1,0 +1,289 @@
+# Verification artifacts: the automated tests that check a requirement in requirements.yaml.
+# A test is linked only where its assertions check what the requirement states; a partial
+# check says "Partial:" and names the gap. Requirements without a test stay uncovered.
+
+artifacts:
+
+  - id: VER-EXEC-001
+    type: verification
+    title: re exec emits only JSON lines and ends with one final record
+    status: draft
+    description: >
+      The prompt is read from --prompt, --file or stdin; stdout holds only JSON lines, starting
+      with the start record and ending with exactly one final record carrying the answer
+      (every exec test asserts exactly one final record, and that it is last).
+    fields:
+      method: automated-test
+      test-name: an_answer_exits_zero_and_stdout_is_only_json_lines, the_prompt_can_come_from_stdin, the_prompt_comes_from_the_flag_a_file_or_stdin, a_plain_answer_exits_zero_with_usage
+      test-location: tests/exec_cli.rs, src/exec_tests.rs
+    links:
+      - type: verifies
+        target: REQ-EXEC-001
+
+  - id: VER-EXEC-002
+    type: verification
+    title: re exec exit codes 0, 1, 2, 3 and 4
+    status: draft
+    description: >
+      An answer exits 0, a server error exits 1 with its reason, bad arguments exit 2 with
+      one final record, a step limit exits 3, and a tool outside the allowlist exits 4 while
+      the answer is still reported in the final record.
+    fields:
+      method: automated-test
+      test-name: a_plain_answer_exits_zero_with_usage, a_server_error_exits_one_with_the_reason, bad_arguments_exit_two_with_one_final_record, bad_arguments_exit_two_with_a_final_record, the_step_limit_stops_before_the_next_model_call, a_tool_outside_the_allowlist_is_refused_and_exits_four
+      test-location: src/exec_tests.rs, tests/exec_cli.rs
+    links:
+      - type: verifies
+        target: REQ-EXEC-002
+
+  - id: VER-EXEC-003
+    type: verification
+    title: Allowlist is empty by default; other tools are refused and counted
+    status: draft
+    description: >
+      Partial: an empty allowlist offers no built-in tools, a call outside the allowlist is
+      refused before the tool runs, emitted as tool_refused and counted for exit code 4, and an
+      unknown tool name or the task tool in the allowlist is a bad argument. Not covered:
+      that no MCP server is connected and no subagent is started.
+    fields:
+      method: automated-test
+      test-name: an_empty_allow_list_offers_no_tools, the_confined_registry_refuses_before_the_tool_runs, a_tool_outside_the_allowlist_is_refused_and_exits_four, bad_arguments_exit_two_with_one_final_record
+      test-location: src/tools/confine.rs, src/exec_tests.rs
+    links:
+      - type: verifies
+        target: REQ-EXEC-003
+
+  - id: VER-EXEC-004
+    type: verification
+    title: Step, token and time budgets stop the turn with exit 3
+    status: draft
+    description: >
+      Partial: exceeding --max-steps, --max-tokens or --timeout stops the turn before the next
+      model call (or ends a hanging call), emits the budget reason and exits 3. Not covered:
+      that each budget has a finite default.
+    fields:
+      method: automated-test
+      test-name: the_step_limit_stops_before_the_next_model_call, the_token_limit_stops_the_turn, the_agent_sends_no_call_past_its_token_budget, the_timeout_stops_a_hanging_server
+      test-location: src/exec_tests.rs
+    links:
+      - type: verifies
+        target: REQ-EXEC-004
+
+  - id: VER-EXEC-005
+    type: verification
+    title: Final record sums usage over every model call
+    status: draft
+    description: >
+      Prompt and completion tokens and the number of calls in the final record are summed over
+      the model calls of the turn (a one-call answer and a tool round of two calls).
+    fields:
+      method: automated-test
+      test-name: a_plain_answer_exits_zero_with_usage, usage_is_summed_over_a_tool_round, usage_is_summed_and_the_token_limit_is_inclusive
+      test-location: src/exec_tests.rs
+    links:
+      - type: verifies
+        target: REQ-EXEC-005
+
+  - id: VER-EXEC-007
+    type: verification
+    title: --require-https refuses a non-loopback endpoint that is not https
+    status: draft
+    description: >
+      Partial: with --require-https a non-loopback plain-http endpoint is refused as a bad
+      argument (loopback and https pass; credentials in the URL and host tricks are refused),
+      and without the flag plain http to a LAN host stays usable. Not covered: connecting
+      through HTTPS_PROXY and TLS certificate verification for re exec itself.
+    fields:
+      method: automated-test
+      test-name: url_rules, bad_arguments_exit_two_with_one_final_record
+      test-location: src/exec_tests.rs
+    links:
+      - type: verifies
+        target: REQ-EXEC-007
+
+  - id: VER-EXEC-008
+    type: verification
+    title: read and search refuse paths that resolve outside the workspace
+    status: draft
+    description: >
+      Absolute paths, .. components and symlinks are judged by their canonical target; an
+      outside path is refused before the tool runs, for both read and search, and the outside
+      content never reaches the model.
+    fields:
+      method: automated-test
+      test-name: paths_inside_the_workspace_pass, absolute_and_dotdot_paths_outside_are_refused, symlinks_are_judged_by_their_target, the_confined_registry_refuses_before_the_tool_runs, a_path_outside_the_workspace_never_reaches_the_model
+      test-location: src/tools/confine.rs, src/exec_tests.rs
+    links:
+      - type: verifies
+        target: REQ-EXEC-008
+
+  - id: VER-EXEC-009
+    type: verification
+    title: read and search refuse non-regular and oversized files
+    status: draft
+    description: >
+      A FIFO is refused as not a regular file, and a file one byte over the read cap is
+      refused while a file at the cap passes.
+    fields:
+      method: automated-test
+      test-name: non_regular_files_are_refused, files_over_the_cap_are_refused_and_at_the_cap_pass
+      test-location: src/tools/confine.rs
+    links:
+      - type: verifies
+        target: REQ-EXEC-009
+
+  - id: VER-WORKER-003
+    type: verification
+    title: Quoted evidence is checked verbatim against the log
+    status: draft
+    description: >
+      Partial: the gate fails an answer whose quoted lines are not whole lines of the scrubbed
+      log (made up or cut to a fragment), and fails an empty or over-long answer. Not covered:
+      the typed record fields (repo, run_id, attempt, head_sha, usage, cost), the evidence
+      list shape, the unsupported status on mismatch, and the untrusted marking.
+    fields:
+      method: automated-test
+      test-name: a_grounded_answer_passes, a_made_up_quote_fails, a_quote_must_be_a_whole_log_line, empty_long_or_stepless_answers_fail
+      test-location: src/eval/gate_tests.rs
+    links:
+      - type: verifies
+        target: REQ-WORKER-003
+
+  - id: VER-WORKER-005
+    type: verification
+    title: A money cap per run stops forwarding and fails closed
+    status: draft
+    description: >
+      Partial: a run with a cost cap is metered from the provider's own usage, requests stop
+      (HTTP 402) once the cap is spent, an answer without usage spends the cap, a cap without
+      a known price, or not above zero, is refused at start, and a run ended by the cap is reported
+      incomplete. Not covered: per-day token and money ceilings, tasks-per-hour cap, log
+      bytes ceiling, and admission only from authenticated fleet sessions over warte. The
+      per-task step and time ceilings are tested for re exec itself.
+    fields:
+      method: automated-test
+      test-name: the_meter_counts_until_the_cap, an_answer_without_usage_spends_the_cap, a_cap_must_be_above_zero, accounting_fails_closed, a_cost_cap_without_a_known_price_or_usage_is_refused, the_cost_cap_stops_forwarding_and_the_host_asks_for_usage_itself, an_answer_without_usage_closes_a_metered_run, a_run_the_cost_cap_ended_is_incomplete_unless_its_worktree_was_left
+      test-location: src/worker/meter_tests.rs, src/worker/cli_tests.rs, src/worker/host_tests.rs, src/worker/run_tests.rs
+    links:
+      - type: verifies
+        target: REQ-WORKER-005
+
+  - id: VER-EVAL-004
+    type: verification
+    title: Tokens and money are counted per run
+    status: draft
+    description: >
+      Partial: the worker's meter counts input and output tokens and the money spent per run
+      from the provider's usage, using a price table. Not covered: the eval harness recording
+      them per task for each provider, and starting a paid run only after the coordinator's
+      approval.
+    fields:
+      method: automated-test
+      test-name: the_meter_counts_until_the_cap, a_cost_cap_takes_its_price_from_the_table, the_cost_cap_stops_forwarding_and_the_host_asks_for_usage_itself
+      test-location: src/worker/meter_tests.rs, src/worker/cli_tests.rs, src/worker/host_tests.rs
+    links:
+      - type: verifies
+        target: REQ-EVAL-004
+
+  - id: VER-PROV-001
+    type: verification
+    title: Named providers with capability flags, selected per run
+    status: draft
+    description: >
+      Partial: providers parse as named config entries with url, model, token source and
+      capability flags; a token written in the config is rejected; the token comes only from
+      the named variable or token file; --provider selection errors (unknown or duplicate
+      name, unset token variable, no tool support, plain http) are bad arguments; and a
+      provider is sent only the fields it declares. Not covered: selecting a provider in the
+      TUI and a secret-store token source.
+    fields:
+      method: automated-test
+      test-name: providers_parse_with_defaults_and_flags, a_token_in_the_config_is_rejected, find_and_validate, the_token_comes_from_the_named_variable_only, provider_selection_errors_are_bad_arguments, a_provider_sends_only_the_fields_it_declares
+      test-location: src/provider_tests.rs, src/exec_tests.rs
+    links:
+      - type: verifies
+        target: REQ-PROV-001
+
+  - id: VER-WORKER-010
+    type: verification
+    title: The worktree check refuses before git runs, and git runs isolated
+    status: draft
+    description: >
+      A redirected .git, a nested repository (also in another case and in an unreadable
+      directory), a staged gitlink (also with diff.ignoreSubmodules=all) and a tree over the
+      entry or size cap are refused and run nothing; repository hooks do not run; attributes
+      come from the base and the commit carries the worker identity. Not covered: the git
+      time limit firing.
+    fields:
+      method: automated-test
+      test-name: a_worker_that_redirects_its_dot_git_cannot_make_the_parent_run_anything, a_nested_repository_is_refused_and_runs_nothing, a_nested_repository_in_another_case_is_refused, a_nested_repository_in_an_unreadable_directory_is_refused, too_many_files_or_bytes_are_refused_before_git, a_staged_gitlink_is_refused_even_when_diff_ignores_submodules, repository_hooks_do_not_run_when_the_parent_commits, attributes_come_from_the_base_and_the_commit_is_the_workers
+      test-location: src/worker/worktree_tests.rs
+    links:
+      - type: verifies
+        target: REQ-WORKER-010
+
+  - id: VER-WORKER-011
+    type: verification
+    title: Only bodies of re's shape are forwarded, with max_tokens capped
+    status: draft
+    description: >
+      The body re sends over a tool round passes; content parts that fetch, hosted tools,
+      other tool choices, foreign message keys and roles, foreign or mistyped fields are
+      violations and reach no provider; max_tokens is capped; duplicate keys are refused or
+      collapse to the checked value.
+    fields:
+      method: automated-test
+      test-name: what_re_sends_passes, content_parts_that_fetch_are_refused, hosted_tools_and_other_tool_choices_are_refused, foreign_message_keys_roles_and_calls_are_refused, foreign_or_mistyped_fields_are_refused, only_the_fields_re_sends_are_forwarded, fields_of_the_wrong_shape_are_violations, max_tokens_is_capped, duplicate_keys_are_refused_or_collapse_to_the_checked_value
+      test-location: src/worker/shape_tests.rs, src/worker/host_tests.rs
+    links:
+      - type: verifies
+        target: REQ-WORKER-011
+
+  - id: VER-WORKER-012
+    type: verification
+    title: A shell command sees a closed stdin while re's stdin is an open pipe
+    status: draft
+    description: >
+      fd 0 of the test process is an open pipe; `cat` run through the shell tool returns at
+      once instead of blocking on it.
+    fields:
+      method: automated-test
+      test-name: bash_commands_never_read_res_stdin
+      test-location: src/tools/mod.rs
+    links:
+      - type: verifies
+        target: REQ-WORKER-012
+
+  - id: VER-WORKER-013
+    type: verification
+    title: Time limit, stop, signals, stderr cap and cut-off lines
+    status: draft
+    description: >
+      Partial: a busy worker is stopped at its time limit, a pending request ends at the
+      deadline, a request after the stop is a violation, a deaf worker is killed after the
+      grace, the stderr log keeps its cap and drains the rest, and a cut-off line is continued.
+      Not covered: a failing killpg (only logged) and a zwinger that survives SIGKILL.
+    fields:
+      method: automated-test
+      test-name: a_busy_worker_is_stopped_at_its_time_limit, the_deadline_ends_a_pending_request, a_request_after_the_stop_is_a_violation, a_worker_that_ignores_the_stop_is_killed_after_the_grace, a_log_keeps_at_most_its_cap_and_drains_the_rest, a_line_cut_off_by_a_timeout_is_continued_not_dropped, a_line_reader_keeps_what_it_read_across_a_cancel
+      test-location: src/worker/run_tests.rs, src/worker/host_tests.rs, src/channel_tests.rs
+    links:
+      - type: verifies
+        target: REQ-WORKER-013
+
+  - id: VER-WORKER-014
+    type: verification
+    title: The profile's grants and denies, and no token in the worker
+    status: draft
+    description: >
+      Partial: the rendered profile writes only the worktree, the output directory and
+      /dev/null, denies the given secrets, and the task's spec denies every provider's token
+      file also behind a link; a planted token value is absent from the worker's environment
+      and arguments. Under a real zwinger only on a host that has it (ignored otherwise).
+    fields:
+      method: automated-test
+      test-name: the_worktree_and_the_output_dir_are_the_only_write_grants_and_there_is_no_network, secrets_are_denied, the_token_file_is_a_secret_the_worker_is_denied, every_providers_token_file_is_denied_also_behind_a_link, the_spawned_worker_sees_only_the_clean_environment, zwinger_accepts_the_profile_and_grants_only_the_worktree
+      test-location: src/worker/profile_tests.rs, src/worker/cli_tests.rs, src/worker/run_tests.rs
+    links:
+      - type: verifies
+        target: REQ-WORKER-014

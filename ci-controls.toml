@@ -1,0 +1,66 @@
+# Planted controls, run by plant (varve run plant). Each control runs one CI
+# check twice: on the repository as committed (must be green) and on a copy
+# with one bad input planted (must be red, and for the stated reason).
+# `check` is the CI context the control protects; `run` repeats the CI step's
+# command line where one job runs it.
+# Plant reads the manifest and every command from HEAD: commit before running.
+
+[[control]]
+id = "rivet-hazard-without-loss"
+check = "Rivet traceability check"
+run = "varve run rivet validate"
+plant = "ci-controls/rivet-hazard-without-loss"
+stderr_or_stdout_matches = "H-999"
+
+[[control]]
+id = "cargo-test-red-on-failing-test"
+check = "ci / cargo test"
+run = "cargo test --locked --no-fail-fast"
+plant = "ci-controls/cargo-test-planted-failure"
+stderr_or_stdout_matches = "planted_failure"
+timeout = 1800
+
+[[control]]
+id = "cargo-fmt-red-on-unformatted-file"
+check = "ci / cargo fmt"
+run = "cargo fmt --check"
+plant = "ci-controls/cargo-fmt-planted-unformatted"
+stderr_or_stdout_matches = "zz_planted_unformatted"
+
+[[control]]
+id = "cargo-clippy-red-on-warning"
+check = "ci / cargo clippy"
+run = "cargo clippy --locked --all-targets -- -D warnings"
+plant = "ci-controls/cargo-clippy-planted-lint"
+stderr_or_stdout_matches = "manual_contains"
+timeout = 1800
+
+# A missing Cargo.lock is the stale lock the baseline's supply job must refuse.
+[[control]]
+id = "lock-stale"
+check = "supply: baseline / supply"
+run = "cargo metadata --locked --format-version 1 > /dev/null"
+plant = "ci-controls/lock-stale"
+stderr_or_stdout_matches = "--locked"
+timeout = 600
+
+[[control]]
+id = "pins-tag-ref"
+check = "pins: baseline / pins"
+run = "varve run jig pins ."
+plant = "ci-controls/pins-tag-ref"
+stderr_or_stdout_matches = "is not pinned"
+
+[[control]]
+id = "required-sees-failure"
+check = "aggregator: required / verdict"
+run = "varve run jig verdict --needs ci-controls/fixtures/needs.json --workflow .github/workflows/pulseengine.yml --never-skip 'rivet controls'"
+plant = "ci-controls/required-sees-failure"
+stderr_or_stdout_matches = "job .ci. result is failure"
+
+[[control]]
+id = "required-sees-selected-skip"
+check = "aggregator: required / verdict"
+run = "varve run jig verdict --needs ci-controls/fixtures/needs.json --workflow .github/workflows/pulseengine.yml --never-skip 'rivet controls'"
+plant = "ci-controls/required-sees-selected-skip"
+stderr_or_stdout_matches = "class .build. was selected"

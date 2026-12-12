@@ -48,6 +48,18 @@ enum Command {
         #[arg(long)]
         rm: Option<String>,
     },
+    /// Run one agent turn without the TUI: prompt in, JSON lines out (see `re exec --help`).
+    /// Exit 0 answered, 1 error, 2 bad arguments, 3 budget stop, 4 tool refused
+    Exec(Box<re::exec::ExecArgs>),
+    /// Run one confined worker from a YAML task file and print its report
+    /// as JSON. Exit 0 done, 1 failed, 2 bad task or config, 3 incomplete
+    Worker {
+        /// The task file (YAML)
+        task: std::path::PathBuf,
+    },
+    /// Serve re agents to an MCP client over stdio (JSON-RPC lines): list_agents,
+    /// send_message, receive, cancel. Each message runs as one `re exec` turn
+    McpServe(re::mcp_serve::McpServeArgs),
     /// GitHub Copilot credentials (login / status / logout)
     Auth {
         #[command(subcommand)]
@@ -77,7 +89,11 @@ enum AuthCmd {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let cli = Cli::parse();
-    init_logging();
+    // exec, worker and mcp-serve: stdout is the protocol or the report, logs go to stderr
+    init_logging(matches!(
+        cli.command,
+        Some(Command::Exec(_) | Command::Worker { .. } | Command::McpServe(_))
+    ));
 
     if let Err(e) = run(cli).await {
         eprintln!("re: error: {e:#}");
@@ -90,6 +106,15 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         None => tui::run_app(cli.config, new_session).await,
         Some(Command::Probe) => probe(cli.config).await,
+        Some(Command::Exec(args)) => {
+            let code = re::exec::run_cli(*args, cli.config).await;
+            std::process::exit(code);
+        }
+        Some(Command::Worker { task }) => {
+            let code = re::worker::cli::run_cli(&task, cli.config).await;
+            std::process::exit(code);
+        }
+        Some(Command::McpServe(args)) => re::mcp_serve::run(args, cli.config).await,
         Some(Command::Sessions { rm }) => sessions_cli(rm),
         Some(Command::Auth { cmd }) => auth_cli(cmd).await,
         Some(Command::Init { upgrade }) => {
@@ -313,9 +338,10 @@ async fn auth_cli(cmd: AuthCmd) -> Result<()> {
             }
             for (i, a) in list.iter().enumerate() {
                 let host = a.enterprise_domain.as_deref().unwrap_or("github.com");
-                let ep = a.api_endpoint.clone().unwrap_or_else(|| {
-                    copilot::copilot_base_url(a.enterprise_domain.as_deref())
-                });
+                let ep = a
+                    .api_endpoint
+                    .clone()
+                    .unwrap_or_else(|| copilot::copilot_base_url(a.enterprise_domain.as_deref()));
                 println!(
                     "{}{host}  endpoint: {ep}  token: {}…",
                     if i == list.len() - 1 { "* " } else { "  " }, // * = default (most recent)
@@ -331,7 +357,10 @@ async fn auth_cli(cmd: AuthCmd) -> Result<()> {
                     let domain = copilot::normalize_domain(h);
                     if copilot::remove_session(&mut list, domain.as_deref()) {
                         copilot::save_sessions(&path, &list)?;
-                        println!("logged out of {}", domain.unwrap_or_else(|| "github.com".into()));
+                        println!(
+                            "logged out of {}",
+                            domain.unwrap_or_else(|| "github.com".into())
+                        );
                     } else {
                         println!("no login for {h}");
                     }
@@ -369,11 +398,7 @@ fn sessions_cli(rm: Option<String>) -> Result<()> {
                 println!("no sessions for {cwd}");
                 return Ok(());
             }
-            println!(
-                "{} session(s) for {} (most recent first):",
-                list.len(),
-                cwd
-            );
+            println!("{} session(s) for {} (most recent first):", list.len(), cwd);
             let now = session::now_ms();
             for info in &list {
                 println!(
@@ -391,15 +416,30 @@ fn sessions_cli(rm: Option<String>) -> Result<()> {
     Ok(())
 }
 
-fn init_logging() {
+fn init_logging(headless: bool) {
+    let env = tracing_subscriber::EnvFilter::new(
+        std::env::var("RE_LOG").unwrap_or_else(|_| "re=info".into()),
+    );
+    if headless {
+        // `re exec`: stdout is the JSON contract, and the working directory may be a read-only
+        // (or confined) workspace, so logs go to stderr and no log file is created.
+        let layer = tracing_subscriber::fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_ansi(false);
+        if let Err(e) = tracing_subscriber::registry()
+            .with(env)
+            .with(layer)
+            .try_init()
+        {
+            eprintln!("re: cannot init logging: {e}");
+        }
+        return;
+    }
     let log_dir = dirs::state_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("re");
     let _ = std::fs::create_dir_all(&log_dir);
     let file = log_dir.join("re.log");
-    let env = tracing_subscriber::EnvFilter::new(
-        std::env::var("RE_LOG").unwrap_or_else(|_| "re=info".into()),
-    );
     let writer = open_log(file);
     match tracing_subscriber::registry()
         .with(env)

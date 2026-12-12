@@ -1,0 +1,3 @@
+fallback = ["ubuntu-24.04", "ubuntu-latest"]
+labels = ["self-hosted", "linux", "x64", "light"]
+trusted_workflows = ["pulseengine/jig/.github/workflows/*.yml"]

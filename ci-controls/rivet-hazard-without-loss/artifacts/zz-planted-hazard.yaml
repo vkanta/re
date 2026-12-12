@@ -1,0 +1,5 @@
+artifacts:
+  - id: H-999
+    type: hazard
+    title: planted hazard without a loss
+    status: draft

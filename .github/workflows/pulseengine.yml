@@ -1,0 +1,106 @@
+name: pulseengine
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: pulseengine-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Enforcing, not shadow: `required / verdict` is the one aggregate check, and it
+# is red when any job below fails, is cancelled, or is skipped without sieve's
+# say-so. Tools come from the varve layer pinned in varve.toml, never from a
+# source build. Only the jobs that compile `re` install Rust.
+jobs:
+  # jig's shared baseline: fork guard, action pins, private names, lockfiles,
+  # cargo audit, and the cargo-only plant controls named below.
+  baseline:
+    uses: pulseengine/jig/.github/workflows/baseline.yml@12a118dda2b659228e3823edd9d6854e2cd026cc # main, records jig v0.1.11
+    with:
+      audit: cargo-audit
+      controls-only: "lock-stale"
+      names-patterns: names-patterns.txt
+
+  # sieve's own classify step, as sieve documents it. Heavy jobs read its outputs.
+  classify:
+    name: classify
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    outputs:
+      run_all: ${{ steps.classify.outputs.run_all }}
+      build: ${{ steps.classify.outputs.build }}
+    steps:
+      # sieve reads both sides of the diff: full history, no blob filter.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/varve
+      - name: sieve config holds on the real tree
+        run: |
+          varve run sieve check-graph --config sieve.toml
+      - id: classify
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: varve run sieve classify --config sieve.toml --event "$EVENT" --base "$BASE_SHA" --format github-output --explain
+
+  # The portable checks: cargo fmt, clippy and test. ci.yml goes upstream as is;
+  # the fork runs it from here so the verdict below covers it.
+  ci:
+    needs: classify
+    if: ${{ !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.build != 'false') }}
+    uses: ./.github/workflows/ci.yml
+
+  # No Rust here: rivet comes from the layer.
+  rivet:
+    name: Rivet traceability check
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/varve
+      - name: Validate rivet artifacts
+        run: varve run rivet validate
+
+  # plant: every control must be green unplanted and red planted, for the stated
+  # reason. Any FAIL or FAIL-OPEN is exit 1 and turns this job, and the verdict, red.
+  # Rust is here because two controls compile `re`.
+  controls:
+    name: Plant controls
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: 1.100.0
+      - uses: ./.github/actions/varve
+      - name: plant controls
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/plant-controls-target
+        run: varve run plant ci-controls.toml
+
+  required:
+    needs: [baseline, classify, ci, rivet, controls]
+    if: always()
+    uses: pulseengine/jig/.github/workflows/required.yml@12a118dda2b659228e3823edd9d6854e2cd026cc # main, records jig v0.1.11
+    with:
+      needs-json: ${{ toJSON(needs) }}
+      never-skip: "classify rivet controls"

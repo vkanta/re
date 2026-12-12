@@ -60,7 +60,6 @@ while True:
         send({"jsonrpc": "2.0", "id": m["id"], "result": None})
 "#;
 
-
 /// Fake LSP server #2: advertises `diagnosticProvider`, answers `textDocument/diagnostic`
 /// pulls, and never pushes on its own — the shape real servers like rust-analyzer have when
 /// the client fails to declare diagnostic support. Regression test for the empty-sidebar bug.
@@ -169,7 +168,10 @@ fn hello_lsp() {
         for _ in 0..50 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             let st = mgr.status().await;
-            if st.iter().any(|(_name, alive, errors, _warnings)| *alive && *errors == 1) {
+            if st
+                .iter()
+                .any(|(_name, alive, errors, _warnings)| *alive && *errors == 1)
+            {
                 seen = true;
                 break;
             }
@@ -185,7 +187,10 @@ fn hello_lsp() {
         while ui.try_recv().is_ok() {
             wakeups += 1;
         }
-        assert!(wakeups >= 2, "expected start+diagnostics wakeups, got {wakeups}");
+        assert!(
+            wakeups >= 2,
+            "expected start+diagnostics wakeups, got {wakeups}"
+        );
 
         // A second change must not duplicate the document or the diagnostic count (the fake
         // server both pushes on didOpen/didChange and answers pulls; per-URI counts must not
@@ -226,7 +231,10 @@ fn pull_only_server_reports_diagnostics() {
             args: vec![script.to_string_lossy().into_owned()],
         },
     );
-    let cfg = re::config::LspConfig { enabled: true, commands: cmds };
+    let cfg = re::config::LspConfig {
+        enabled: true,
+        commands: cmds,
+    };
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -414,12 +422,24 @@ fn a_server_that_waits_for_its_request_to_be_answered_still_reports() {
             args: vec![script.to_string_lossy().into_owned()],
         },
     );
-    let cfg = re::config::LspConfig { enabled: true, commands: cmds };
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let cfg = re::config::LspConfig {
+        enabled: true,
+        commands: cmds,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
         let mgr = re::lsp::LspManager::new(cfg, dir.clone());
-        let errors = mgr.file_changed_report(&source, std::time::Duration::from_secs(5)).await;
-        assert_eq!(errors.len(), 1, "the server never got its request answered: {errors:?}");
+        let errors = mgr
+            .file_changed_report(&source, std::time::Duration::from_secs(5))
+            .await;
+        assert_eq!(
+            errors.len(),
+            1,
+            "the server never got its request answered: {errors:?}"
+        );
         assert_eq!(errors[0].message, "after the answer");
     });
     std::fs::remove_dir_all(&dir).ok();
@@ -440,7 +460,11 @@ fn crashing_server(dir: &std::path::Path) -> PathBuf {
     script
 }
 
-fn two_candidates(py: &std::path::Path, first: &std::path::Path, second: &std::path::Path) -> re::config::LspConfig {
+fn two_candidates(
+    py: &std::path::Path,
+    first: &std::path::Path,
+    second: &std::path::Path,
+) -> re::config::LspConfig {
     // The override is one candidate; a second one has to come from the built-ins, so the
     // tests use `.go` (gopls is not what is started: the override comes first).
     let mut cmds = BTreeMap::new();
@@ -452,7 +476,10 @@ fn two_candidates(py: &std::path::Path, first: &std::path::Path, second: &std::p
         },
     );
     let _ = second;
-    re::config::LspConfig { enabled: true, commands: cmds }
+    re::config::LspConfig {
+        enabled: true,
+        commands: cmds,
+    }
 }
 
 /// A server that dies on start is reported once, not retried on every edit (each retry can
@@ -471,11 +498,16 @@ fn a_server_that_fails_to_start_is_remembered_and_shown() {
     std::fs::write(&source, "package main\n").unwrap();
     let cfg = two_candidates(&py, &script, &script);
 
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
         let mgr = re::lsp::LspManager::new(cfg, dir.clone());
         let started = std::time::Instant::now();
-        let first = mgr.file_changed_report(&source, std::time::Duration::from_secs(2)).await;
+        let first = mgr
+            .file_changed_report(&source, std::time::Duration::from_secs(2))
+            .await;
         assert!(first.is_empty());
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
@@ -485,22 +517,38 @@ fn a_server_that_fails_to_start_is_remembered_and_shown() {
 
         for _ in 0..3 {
             let t = std::time::Instant::now();
-            let again = mgr.file_changed_report(&source, std::time::Duration::from_secs(2)).await;
+            let again = mgr
+                .file_changed_report(&source, std::time::Duration::from_secs(2))
+                .await;
             assert!(again.is_empty());
-            assert!(t.elapsed() < std::time::Duration::from_millis(500), "retried: {:?}", t.elapsed());
+            assert!(
+                t.elapsed() < std::time::Duration::from_millis(500),
+                "retried: {:?}",
+                t.elapsed()
+            );
         }
         let starts = std::fs::read_to_string(dir.join("starts.txt")).unwrap_or_default();
-        assert_eq!(starts.len(), 1, "the failed server was started {} times, want once", starts.len());
+        assert_eq!(
+            starts.len(),
+            1,
+            "the failed server was started {} times, want once",
+            starts.len()
+        );
 
         let hints = mgr.missing_hints();
         assert!(
-            hints.iter().any(|h| h.starts_with("go-lsp: failed to start")),
+            hints
+                .iter()
+                .any(|h| h.starts_with("go-lsp: failed to start")),
             "the sidebar must say it failed: {hints:?}"
         );
         // The crashing override failed; the next candidate for `.go` (the built-in gopls, when it
         // is installed) takes over. Only the failed one must never appear as running.
         let st = mgr.status().await;
-        assert!(st.iter().all(|(name, ..)| name != "go-lsp"), "the failed server is listed as running: {st:?}");
+        assert!(
+            st.iter().all(|(name, ..)| name != "go-lsp"),
+            "the failed server is listed as running: {st:?}"
+        );
     });
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -547,7 +595,10 @@ while True:
     )
     .unwrap();
 
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
         for (file, want) in [
             ("a.ts", "typescript"),
@@ -567,10 +618,18 @@ while True:
                     args: vec![script.to_string_lossy().into_owned()],
                 },
             );
-            let mgr = re::lsp::LspManager::new(re::config::LspConfig { enabled: true, commands: cmds }, dir.clone());
+            let mgr = re::lsp::LspManager::new(
+                re::config::LspConfig {
+                    enabled: true,
+                    commands: cmds,
+                },
+                dir.clone(),
+            );
             let f = dir.join(file);
             std::fs::write(&f, "x\n").unwrap();
-            let errors = mgr.file_changed_report(&f, std::time::Duration::from_secs(5)).await;
+            let errors = mgr
+                .file_changed_report(&f, std::time::Duration::from_secs(5))
+                .await;
             assert_eq!(errors.len(), 1, "{file}: {errors:?}");
             assert_eq!(errors[0].message, format!("opened as {want}"), "{file}");
         }
@@ -606,7 +665,10 @@ fn a_failed_candidate_hands_over_to_the_next_one() {
     );
     let fake = dir.join("fake_ls.py");
     std::fs::write(&fake, FAKE_SERVER).unwrap();
-    write_exec("pylsp", format!("#!/bin/sh\nexec {} {}\n", py.display(), fake.display()));
+    write_exec(
+        "pylsp",
+        format!("#!/bin/sh\nexec {} {}\n", py.display(), fake.display()),
+    );
 
     let old_path = std::env::var_os("PATH").unwrap_or_default();
     let mut paths = vec![bin.clone()];
@@ -617,19 +679,45 @@ fn a_failed_candidate_hands_over_to_the_next_one() {
 
     let source = dir.join("a.py");
     std::fs::write(&source, "x = 1\n").unwrap();
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
-        let mgr = re::lsp::LspManager::new(re::config::LspConfig { enabled: true, commands: BTreeMap::new() }, dir.clone());
+        let mgr = re::lsp::LspManager::new(
+            re::config::LspConfig {
+                enabled: true,
+                commands: BTreeMap::new(),
+            },
+            dir.clone(),
+        );
         for round in 1..=3 {
-            let errors = mgr.file_changed_report(&source, std::time::Duration::from_secs(5)).await;
-            assert_eq!(errors.len(), 1, "round {round}: the second candidate must serve: {errors:?}");
+            let errors = mgr
+                .file_changed_report(&source, std::time::Duration::from_secs(5))
+                .await;
+            assert_eq!(
+                errors.len(),
+                1,
+                "round {round}: the second candidate must serve: {errors:?}"
+            );
         }
         let tried = std::fs::read_to_string(&starts).unwrap_or_default();
-        assert_eq!(tried.len(), 2, "pyright-langserver was started {} times, want once (2 bytes)", tried.len() / 2);
+        assert_eq!(
+            tried.len(),
+            2,
+            "pyright-langserver was started {} times, want once (2 bytes)",
+            tried.len() / 2
+        );
         let st = mgr.status().await;
-        assert_eq!(st.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), vec!["pylsp"], "{st:?}");
+        assert_eq!(
+            st.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(),
+            vec!["pylsp"],
+            "{st:?}"
+        );
         assert!(
-            mgr.missing_hints().iter().any(|h| h.starts_with("pyright: failed to start")),
+            mgr.missing_hints()
+                .iter()
+                .any(|h| h.starts_with("pyright: failed to start")),
             "{:?}",
             mgr.missing_hints()
         );
@@ -740,7 +828,10 @@ fn a_save_runs_the_servers_check_and_its_progress_shows() {
         }
         assert!(woke, "a progress change must wake the UI");
         assert!(
-            mgr.status().await.iter().all(|(_, _, e, w)| *e == 0 && *w == 0),
+            mgr.status()
+                .await
+                .iter()
+                .all(|(_, _, e, w)| *e == 0 && *w == 0),
             "the check has not reported yet: {:?}",
             mgr.status().await
         );
@@ -752,7 +843,9 @@ fn a_save_runs_the_servers_check_and_its_progress_shows() {
         for _ in 0..100 {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             let st = mgr.status().await;
-            if st.iter().any(|(_, alive, e, _w)| *alive && *e == 1) && mgr.activity().await.is_empty() {
+            if st.iter().any(|(_, alive, e, _w)| *alive && *e == 1)
+                && mgr.activity().await.is_empty()
+            {
                 done = true;
                 break;
             }
@@ -851,19 +944,39 @@ fn a_bulk_change_is_sent_as_one_watched_files_batch() {
             args: vec![script.to_string_lossy().into_owned()],
         },
     );
-    let cfg = re::config::LspConfig { enabled: true, commands: cmds };
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let cfg = re::config::LspConfig {
+        enabled: true,
+        commands: cmds,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
         let mgr = re::lsp::LspManager::new(cfg, dir.clone());
         re::lsp::file_changed(&mgr, &source).await; // starts the server
         let batch: Vec<(std::path::PathBuf, u8)> = (0..50)
-            .map(|i| (dir.join(format!("f{i}.go")), if i == 0 { 3 } else if i < 10 { 1 } else { 2 }))
+            .map(|i| {
+                (
+                    dir.join(format!("f{i}.go")),
+                    if i == 0 {
+                        3
+                    } else if i < 10 {
+                        1
+                    } else {
+                        2
+                    },
+                )
+            })
             .collect();
         mgr.watched_batch(&batch).await;
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     });
     let seen = std::fs::read_to_string(dir.join("seen.log")).unwrap();
-    assert!(seen.contains("watched-cap=Some") || seen.contains("watched-cap={"), "{seen}");
+    assert!(
+        seen.contains("watched-cap=Some") || seen.contains("watched-cap={"),
+        "{seen}"
+    );
     let lines: Vec<&str> = seen.lines().filter(|l| l.starts_with("watched=")).collect();
     assert_eq!(lines.len(), 1, "one message for all 50 files: {seen}");
     let types: Vec<&str> = lines[0]["watched=".len()..].split(',').collect();
@@ -926,8 +1039,14 @@ while True:
             args: vec![script.to_string_lossy().into_owned()],
         },
     );
-    let cfg = re::config::LspConfig { enabled: true, commands: cmds };
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let cfg = re::config::LspConfig {
+        enabled: true,
+        commands: cmds,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
         let mgr = re::lsp::LspManager::new(cfg, dir.clone());
         re::lsp::file_changed(&mgr, &b).await; // b is open now
@@ -936,7 +1055,13 @@ while True:
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     });
     let pulls = std::fs::read_to_string(dir.join("pulls.log")).unwrap_or_default();
-    assert!(pulls.lines().any(|l| l == "a.rs"), "the edited file is pulled: {pulls:?}");
-    assert!(pulls.lines().any(|l| l == "b.rs"), "the sibling is refreshed too: {pulls:?}");
+    assert!(
+        pulls.lines().any(|l| l == "a.rs"),
+        "the edited file is pulled: {pulls:?}"
+    );
+    assert!(
+        pulls.lines().any(|l| l == "b.rs"),
+        "the sibling is refreshed too: {pulls:?}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

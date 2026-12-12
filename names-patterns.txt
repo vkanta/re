@@ -1,0 +1,8 @@
+# Shapes of private names, for `jig names`. No real name is listed here: a
+# tracked list of exact names would be the leak. One Rust regex per line.
+# A macOS home directory (a developer machine, never a documentation example).
+/Users/[A-Za-z][A-Za-z0-9._-]*/
+# A mounted volume on a developer machine.
+/Volumes/[A-Za-z0-9._-]+/
+# Host names on a private DNS suffix.
+(?i)\b[a-z0-9-]+\.(lan|home\.arpa)\b

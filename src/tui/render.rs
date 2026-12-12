@@ -13,12 +13,13 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::agent::NoteKind;
 
 use super::theme::Theme;
+use super::wrap;
 use super::{
-    App, Block, DiffState, HistSearchState, LoginState, ModelState, PromptEditState, SessionState,
-    SETTINGS_FIELDS, SETTINGS_HINTS, SETTINGS_SECTIONS, SettingsState, ToolStatus, View,
+    App, Block, DiffState, HistSearchState, LoginState, ModelState, PromptEditState,
+    SETTINGS_FIELDS, SETTINGS_HINTS, SETTINGS_SECTIONS, SessionState, SettingsState, ToolStatus,
+    View,
 };
 use crate::copilot;
-use super::wrap;
 
 pub fn draw(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     term.draw(|f| match &app.view {
@@ -112,7 +113,10 @@ fn draw_main(f: &mut Frame, app: &mut App) {
 
     // ---- body: transcript (+ optional sidebar) -----------------------------
     let body_chunks = if sidebar_visible(app.cfg.ui.sidebar, area.width) {
-        vec![Constraint::Min(10), Constraint::Length(if area.width >= 110 { 36 } else { 30 })]
+        vec![
+            Constraint::Min(10),
+            Constraint::Length(if area.width >= 110 { 36 } else { 30 }),
+        ]
     } else {
         vec![Constraint::Min(10)]
     };
@@ -128,7 +132,12 @@ fn draw_main(f: &mut Frame, app: &mut App) {
         // Thinking stays open while it streams (last block of a running turn) or when the
         // user expanded all of it (alt+t); finished blocks fold to one line.
         let live = app.generating && i + 1 == app.transcript.len();
-        let bl = block_lines(b, &theme, !app.thinking_expanded && !live, app.tools_expanded);
+        let bl = block_lines(
+            b,
+            &theme,
+            !app.thinking_expanded && !live,
+            app.tools_expanded,
+        );
         // Re-measure everything while generating (blocks mutate), otherwise only on resize.
         if app.measure_width != transcript_area.width || app.generating {
             app.block_heights[i] = measure_lines(&bl, transcript_area.width);
@@ -178,15 +187,19 @@ fn draw_main(f: &mut Frame, app: &mut App) {
         WBlock::default()
             .borders(Borders::ALL)
             .border_style(theme.border_style())
-            .title(Span::styled(
-                " message ",
-                theme.muted_style(),
-            )),
+            .title(Span::styled(" message ", theme.muted_style())),
         input_a,
     );
     let ghost = super::ghost_text(app);
     draw_input_text(f, inner, &app.input, ghost.as_deref(), &theme);
-    draw_completion(f, &app.input, app.completion.popup.as_ref(), inner, body_a, &theme);
+    draw_completion(
+        f,
+        &app.input,
+        app.completion.popup.as_ref(),
+        inner,
+        body_a,
+        &theme,
+    );
 
     // ---- status bar ----------------------------------------------------------
     // While a turn runs (or the context is being compacted) the left side says what is happening
@@ -307,7 +320,10 @@ fn title_spans(app: &App, theme: &Theme, width: u16) -> Vec<Span<'static>> {
         }
         None => spans.push(Span::styled("no model", theme.muted_style())),
     }
-    spans.push(Span::styled(format!(" ({})", effort_label(app)), theme.muted_style()));
+    spans.push(Span::styled(
+        format!(" ({})", effort_label(app)),
+        theme.muted_style(),
+    ));
     // Which session is being written to (short id; full ids in the ctrl+o picker).
     if let Some(s) = &app.session {
         let short: String = s.meta.id.chars().take(8).collect();
@@ -342,9 +358,15 @@ fn title_spans(app: &App, theme: &Theme, width: u16) -> Vec<Span<'static>> {
 /// The usage bar cells: `bar_w` wide, `=` consumed, space remaining (clamped at full on
 /// overage). Pure — unit-tested.
 fn usage_bar_cells(used: u64, limit: u64, bar_w: usize) -> String {
-    let frac = if limit == 0 { 0.0 } else { (used as f64 / limit as f64).clamp(0.0, 1.0) };
+    let frac = if limit == 0 {
+        0.0
+    } else {
+        (used as f64 / limit as f64).clamp(0.0, 1.0)
+    };
     let filled = (frac * bar_w as f64).round() as usize;
-    (0..bar_w).map(|i| if i < filled { '=' } else { ' ' }).collect()
+    (0..bar_w)
+        .map(|i| if i < filled { '=' } else { ' ' })
+        .collect()
 }
 
 /// Short label in front of the usage figure (T.U = total usage).
@@ -361,7 +383,10 @@ fn usage_text(q: &crate::copilot::Quota, room: usize) -> Option<(String, f64)> {
     let frac = q.used as f64 / q.limit as f64;
     let (u, l) = (q.used.to_string(), q.limit.to_string());
     let bar_w = 13;
-    let full = format!("  {USAGE_LABEL} {u} [{}] {l}", usage_bar_cells(q.used, q.limit, bar_w));
+    let full = format!(
+        "  {USAGE_LABEL} {u} [{}] {l}",
+        usage_bar_cells(q.used, q.limit, bar_w)
+    );
     if full.chars().count() <= room {
         return Some((full, frac));
     }
@@ -370,8 +395,15 @@ fn usage_text(q: &crate::copilot::Quota, room: usize) -> Option<(String, f64)> {
 }
 
 /// Styled spans for [`usage_text`]: warning from 80 %, error from 95 %, muted when stale.
-fn usage_spans(q: &crate::copilot::Quota, stale: bool, room: usize, theme: &Theme) -> Vec<Span<'static>> {
-    let Some((text, frac)) = usage_text(q, room) else { return Vec::new() };
+fn usage_spans(
+    q: &crate::copilot::Quota,
+    stale: bool,
+    room: usize,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let Some((text, frac)) = usage_text(q, room) else {
+        return Vec::new();
+    };
     let color = if stale {
         theme.muted
     } else if frac >= 0.95 {
@@ -461,7 +493,10 @@ fn fit_hints(segs: &[(&str, u8)], max: usize) -> String {
             .unwrap_or(0);
         keep.remove(worst);
     }
-    keep.iter().map(|&i| segs[i].0).collect::<Vec<_>>().join(" · ")
+    keep.iter()
+        .map(|&i| segs[i].0)
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// What the turn is doing right now, as far as the transcript shows.
@@ -719,9 +754,23 @@ fn draw_completion(
     if bounds.height < 3 || bounds.width < 12 {
         return;
     }
-    let rows = p.items.len().min(super::complete::VISIBLE_ROWS).min(bounds.height as usize - 2);
-    let label_w = p.items.iter().map(|i| i.label.chars().map(wrap::cell_width).sum::<usize>()).max().unwrap_or(0);
-    let detail_w = p.items.iter().map(|i| i.detail.chars().count()).max().unwrap_or(0);
+    let rows = p
+        .items
+        .len()
+        .min(super::complete::VISIBLE_ROWS)
+        .min(bounds.height as usize - 2);
+    let label_w = p
+        .items
+        .iter()
+        .map(|i| i.label.chars().map(wrap::cell_width).sum::<usize>())
+        .max()
+        .unwrap_or(0);
+    let detail_w = p
+        .items
+        .iter()
+        .map(|i| i.detail.chars().count())
+        .max()
+        .unwrap_or(0);
     let want = label_w + if detail_w > 0 { detail_w + 2 } else { 0 } + 4;
     let width = want.clamp(20, bounds.width as usize) as u16;
     // Anchor under the token: its display column within the caret's wrapped row.
@@ -732,21 +781,46 @@ fn draw_completion(
     let anchor = rows_of_line
         .get(wrap::row_of(&rows_of_line, p.ctx.start))
         .map_or(0, |r| wrap::cells_between(&chars, r.start, p.ctx.start));
-    let x = (input_inner.x + anchor as u16).min(bounds.right().saturating_sub(width)).max(bounds.x);
+    let x = (input_inner.x + anchor as u16)
+        .min(bounds.right().saturating_sub(width))
+        .max(bounds.x);
     let height = rows as u16 + 2;
-    let area = Rect::new(x, input_inner.y.saturating_sub(1).saturating_sub(height).max(bounds.y), width, height);
+    let area = Rect::new(
+        x,
+        input_inner
+            .y
+            .saturating_sub(1)
+            .saturating_sub(height)
+            .max(bounds.y),
+        width,
+        height,
+    );
 
-    let top = p.sel.saturating_sub(rows.saturating_sub(1)).min(p.items.len() - rows);
+    let top = p
+        .sel
+        .saturating_sub(rows.saturating_sub(1))
+        .min(p.items.len() - rows);
     let inner_w = width as usize - 2;
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows);
     for (i, item) in p.items.iter().enumerate().skip(top).take(rows) {
         let selected = i == p.sel;
-        let base = if selected { theme.base().add_modifier(Modifier::REVERSED) } else { theme.base() };
+        let base = if selected {
+            theme.base().add_modifier(Modifier::REVERSED)
+        } else {
+            theme.base()
+        };
         let mut label = item.label.clone();
         let max_label = inner_w.saturating_sub(1);
         if label.chars().count() > max_label {
             // keep the tail of a long path: the end is what tells candidates apart
-            let tail: String = label.chars().rev().take(max_label.saturating_sub(1)).collect::<Vec<_>>().into_iter().rev().collect();
+            let tail: String = label
+                .chars()
+                .rev()
+                .take(max_label.saturating_sub(1))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             label = format!("…{tail}");
         }
         let used = label.chars().count();
@@ -755,12 +829,19 @@ fn draw_completion(
         if !item.detail.is_empty() && fill > 3 {
             let d: String = item.detail.chars().take(fill - 2).collect();
             fill -= d.chars().count() + 2;
-            spans.push(Span::styled(format!("  {d}"), if selected { base } else { theme.muted_style() }));
+            spans.push(Span::styled(
+                format!("  {d}"),
+                if selected { base } else { theme.muted_style() },
+            ));
         }
         spans.push(Span::styled(" ".repeat(fill), base));
         lines.push(Line::from(spans));
     }
-    let title = if p.items.len() > rows { format!(" {}/{} ", p.sel + 1, p.items.len()) } else { String::new() };
+    let title = if p.items.len() > rows {
+        format!(" {}/{} ", p.sel + 1, p.items.len())
+    } else {
+        String::new()
+    };
     f.render_widget(Clear, area);
     f.render_widget(
         Paragraph::new(lines).block(
@@ -794,7 +875,14 @@ fn draw_input_text(
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(h);
     for (v, (li, row)) in layout.iter().enumerate().skip(start).take(h) {
         let caret_col = (v == caret_v).then_some(input.col);
-        lines.push(input_row_line(&input.lines[*li], *row, caret_col, ghost, inner.width as usize, theme));
+        lines.push(input_row_line(
+            &input.lines[*li],
+            *row,
+            caret_col,
+            ghost,
+            inner.width as usize,
+            theme,
+        ));
     }
     while lines.len() < h {
         lines.push(Line::default());
@@ -815,7 +903,12 @@ fn input_row_line(
     theme: &Theme,
 ) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
-    for (i, ch) in line.chars().enumerate().skip(row.start).take(row.end - row.start) {
+    for (i, ch) in line
+        .chars()
+        .enumerate()
+        .skip(row.start)
+        .take(row.end - row.start)
+    {
         let at_caret = caret_col == Some(i);
         let style = if at_caret {
             theme.base().add_modifier(Modifier::REVERSED)
@@ -825,10 +918,17 @@ fn input_row_line(
         spans.push(Span::styled(ch.to_string(), style));
     }
     if caret_col.is_some_and(|c| c >= row.end) {
-        spans.push(Span::styled(" ", theme.base().add_modifier(Modifier::REVERSED)));
+        spans.push(Span::styled(
+            " ",
+            theme.base().add_modifier(Modifier::REVERSED),
+        ));
         if let Some(g) = ghost {
-            let used: usize =
-                line.chars().skip(row.start).take(row.end - row.start).map(wrap::cell_width).sum();
+            let used: usize = line
+                .chars()
+                .skip(row.start)
+                .take(row.end - row.start)
+                .map(wrap::cell_width)
+                .sum();
             let need: usize = g.chars().map(wrap::cell_width).sum();
             if used + 1 + need <= width {
                 spans.push(Span::styled(g.to_string(), theme.muted_style()));
@@ -843,15 +943,17 @@ fn input_row_line(
 fn sidebar_model_picks<'a>(
     models: &'a [crate::llmster::ModelInfo],
     active_id: Option<&str>,
-) -> (Option<&'a crate::llmster::ModelInfo>, Option<&'a crate::llmster::ModelInfo>) {
+) -> (
+    Option<&'a crate::llmster::ModelInfo>,
+    Option<&'a crate::llmster::ModelInfo>,
+) {
     let is_active = |m: &&crate::llmster::ModelInfo| Some(m.id.as_str()) == active_id;
     let local = models
         .iter()
         .find(|m| !m.via_copilot && is_active(m))
         .or_else(|| models.iter().find(|m| !m.via_copilot && m.loaded))
         .or_else(|| models.iter().find(|m| !m.via_copilot));
-    let cp = active_id
-        .and_then(|id| models.iter().find(|m| m.via_copilot && m.id == id));
+    let cp = active_id.and_then(|id| models.iter().find(|m| m.via_copilot && m.id == id));
     (local, cp)
 }
 
@@ -862,10 +964,20 @@ fn tool_rows(enabled: &[String], unknown: &[String], theme: &Theme) -> Vec<Line<
     if enabled.is_empty() && unknown.is_empty() {
         return vec![];
     }
-    let mut spans = vec![Span::styled(format!("  {}", enabled.join(" · ")), theme.base())];
+    let mut spans = vec![Span::styled(
+        format!("  {}", enabled.join(" · ")),
+        theme.base(),
+    )];
     for (i, t) in unknown.iter().enumerate() {
-        let sep = if i == 0 && enabled.is_empty() { "" } else { " · " };
-        spans.push(Span::styled(format!("{sep}{t}?"), theme.base().fg(theme.warning)));
+        let sep = if i == 0 && enabled.is_empty() {
+            ""
+        } else {
+            " · "
+        };
+        spans.push(Span::styled(
+            format!("{sep}{t}?"),
+            theme.base().fg(theme.warning),
+        ));
     }
     vec![Line::from(spans)]
 }
@@ -1042,7 +1154,8 @@ fn sidebar_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
             "auto off".into()
         };
         // [gh] tag: the budget is the selected Copilot model's own window, not the config.
-        let gh_tag = if super::gh_context_window(&app.models, app.active_model.as_deref()).is_some() {
+        let gh_tag = if super::gh_context_window(&app.models, app.active_model.as_deref()).is_some()
+        {
             " [gh]"
         } else {
             ""
@@ -1154,8 +1267,14 @@ fn settings_lines(
     ]));
     lines.push(Line::default());
     // What the selected row accepts.
-    let hint = SETTINGS_HINTS.get(st.sel).copied().unwrap_or("enter opens the system prompt editor");
-    lines.push(Line::from(Span::styled(format!("  {hint}"), theme.muted_style())));
+    let hint = SETTINGS_HINTS
+        .get(st.sel)
+        .copied()
+        .unwrap_or("enter opens the system prompt editor");
+    lines.push(Line::from(Span::styled(
+        format!("  {hint}"),
+        theme.muted_style(),
+    )));
     // Save/validate feedback lands in status_msg; the settings box covers the main
     // status bar, so mirror it into the footer or Ctrl+S would look like a no-op.
     let footer = match status {
@@ -1353,7 +1472,11 @@ fn draw_models(f: &mut Frame, app: &App, st: &ModelState) {
                 theme.muted_style(),
             ),
             Span::styled(
-                if unusable { "  (no /chat/completions — not usable yet)" } else { "" },
+                if unusable {
+                    "  (no /chat/completions — not usable yet)"
+                } else {
+                    ""
+                },
                 theme.base().fg(theme.warning),
             ),
             Span::styled(format!(" {}{ctx}", m.display_name), theme.muted_style()),
@@ -1433,10 +1556,7 @@ fn draw_sessions(f: &mut Frame, app: &App, st: &SessionState) {
             } else {
                 Span::raw("")
             },
-            Span::styled(
-                format!("  {} ", info.meta.model),
-                theme.muted_style(),
-            ),
+            Span::styled(format!("  {} ", info.meta.model), theme.muted_style()),
             Span::styled(format!("“{}”", info.title), base),
             Span::styled(format!("  ({} msgs)", info.msg_count), theme.muted_style()),
         ]));
@@ -1531,9 +1651,20 @@ fn draw_login(f: &mut Frame, app: &App, st: &LoginState) {
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{} ", if sel { "→" } else { "  " }),
-                if sel { theme.accent_style().add_modifier(Modifier::BOLD) } else { theme.muted_style() },
+                if sel {
+                    theme.accent_style().add_modifier(Modifier::BOLD)
+                } else {
+                    theme.muted_style()
+                },
             ),
-            Span::styled(*label, if sel { theme.base() } else { theme.muted_style() }),
+            Span::styled(
+                *label,
+                if sel {
+                    theme.base()
+                } else {
+                    theme.muted_style()
+                },
+            ),
         ]));
     }
     lines.push(Line::default());
@@ -1554,7 +1685,10 @@ fn draw_login(f: &mut Frame, app: &App, st: &LoginState) {
     } else if st.entering_url {
         lines.push(Line::from(vec![
             Span::styled("GHE URL: ", theme.base()),
-            Span::styled(st.url.clone(), theme.accent_style().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                st.url.clone(),
+                theme.accent_style().add_modifier(Modifier::BOLD),
+            ),
             Span::styled("▏", theme.muted_style()),
             Span::styled("   (enter start · esc cancel)", theme.muted_style()),
         ]));
@@ -1568,7 +1702,10 @@ fn draw_login(f: &mut Frame, app: &App, st: &LoginState) {
             Span::styled(
                 format!(
                     "press d again to log out of {}",
-                    st.sessions[i].enterprise_domain.as_deref().unwrap_or("github.com")
+                    st.sessions[i]
+                        .enterprise_domain
+                        .as_deref()
+                        .unwrap_or("github.com")
                 ),
                 theme.base().fg(theme.error).add_modifier(Modifier::BOLD),
             ),
@@ -1598,7 +1735,12 @@ fn draw_login(f: &mut Frame, app: &App, st: &LoginState) {
 }
 
 /// `text` as spans where the char ranges in `hits` use `hit` and the rest `base`.
-fn highlight_spans(text: &str, hits: &[(usize, usize)], base: Style, hit: Style) -> Vec<Span<'static>> {
+fn highlight_spans(
+    text: &str,
+    hits: &[(usize, usize)],
+    base: Style,
+    hit: Style,
+) -> Vec<Span<'static>> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut pos = 0;
@@ -1665,14 +1807,28 @@ fn draw_history_view(f: &mut Frame, theme: &Theme, st: &HistSearchState) {
         let mut label = super::histsearch::label(prompt);
         // More lines than the one shown: say so, so a multi-line prompt isn't a surprise.
         let extra = prompt.trim().lines().count().saturating_sub(1);
-        let tail = if extra > 0 { format!("  (+{extra} lines)") } else { String::new() };
+        let tail = if extra > 0 {
+            format!("  (+{extra} lines)")
+        } else {
+            String::new()
+        };
         label = ellipsize(&label, label_w.saturating_sub(tail.chars().count()));
         let hits = super::histsearch::hit_ranges(&label, &words);
-        let base = if sel { theme.base().add_modifier(Modifier::BOLD) } else { theme.base() };
-        let hit = theme.accent_style().add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+        let base = if sel {
+            theme.base().add_modifier(Modifier::BOLD)
+        } else {
+            theme.base()
+        };
+        let hit = theme
+            .accent_style()
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         let mut spans = vec![Span::styled(
             format!("{} ", if sel { "→" } else { " " }),
-            if sel { theme.accent_style() } else { theme.muted_style() },
+            if sel {
+                theme.accent_style()
+            } else {
+                theme.muted_style()
+            },
         )];
         spans.extend(highlight_spans(&label, &hits, base, hit));
         if !tail.is_empty() {
@@ -1690,10 +1846,19 @@ fn draw_history_view(f: &mut Frame, theme: &Theme, st: &HistSearchState) {
         format!("{}/{}  ", st.sel + 1, st.results.len())
     };
     let hints = fit_hints(
-        &[("enter use", 0), ("esc close", 1), ("↑↓ select", 2), ("del remove", 3), ("ctrl+r next", 4)],
+        &[
+            ("enter use", 0),
+            ("esc close", 1),
+            ("↑↓ select", 2),
+            ("del remove", 3),
+            ("ctrl+r next", 4),
+        ],
         (inner.width as usize).saturating_sub(count.chars().count()),
     );
-    lines.push(Line::from(Span::styled(format!("{count}{hints}"), theme.muted_style())));
+    lines.push(Line::from(Span::styled(
+        format!("{count}{hints}"),
+        theme.muted_style(),
+    )));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -1706,19 +1871,43 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Sending",
         &[
-            ("enter", "send; while a turn runs it queues up to 3 (alt+↑ pulls the newest back)"),
-            ("ctrl+j", "newline in the input (long lines wrap by themselves)"),
-            ("esc · ctrl+c", "cancel the running turn (and drop queued prompts)"),
-            ("ctrl+c", "idle: clear the draft (↑ recalls it); twice on an empty input quits"),
-            ("tab", "complete /commands, @files and src/paths; tab accepts, ↑↓ select, esc closes"),
-            ("@path", "attach a workspace file: @ then a name; its text is sent with the message"),
+            (
+                "enter",
+                "send; while a turn runs it queues up to 3 (alt+↑ pulls the newest back)",
+            ),
+            (
+                "ctrl+j",
+                "newline in the input (long lines wrap by themselves)",
+            ),
+            (
+                "esc · ctrl+c",
+                "cancel the running turn (and drop queued prompts)",
+            ),
+            (
+                "ctrl+c",
+                "idle: clear the draft (↑ recalls it); twice on an empty input quits",
+            ),
+            (
+                "tab",
+                "complete /commands, @files and src/paths; tab accepts, ↑↓ select, esc closes",
+            ),
+            (
+                "@path",
+                "attach a workspace file: @ then a name; its text is sent with the message",
+            ),
         ],
     ),
     (
         "History",
         &[
-            ("↑ / ↓", "on the first/last row: recall earlier prompts; ↓ returns to your draft"),
-            ("ctrl+r", "search past prompts: type words, ↑↓ select, enter uses, del removes"),
+            (
+                "↑ / ↓",
+                "on the first/last row: recall earlier prompts; ↓ returns to your draft",
+            ),
+            (
+                "ctrl+r",
+                "search past prompts: type words, ↑↓ select, enter uses, del removes",
+            ),
         ],
     ),
     (
@@ -1728,7 +1917,10 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("ctrl+u / ctrl+k", "delete to line start / end"),
             ("ctrl+w · alt+d", "delete word back / forward"),
             ("alt+b/f · ctrl+←/→", "move by word"),
-            ("arrows · home · end", "move the caret (↑↓ follow wrapped rows)"),
+            (
+                "arrows · home · end",
+                "move the caret (↑↓ follow wrapped rows)",
+            ),
             ("backspace · delete", "edit (ctrl+h is backspace)"),
         ],
     ),
@@ -1736,18 +1928,33 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Transcript",
         &[
             ("pgup / pgdn", "scroll (re-pins to the bottom)"),
-            ("ctrl+↑/↓ · ctrl+home/end", "scroll a line · jump to top / bottom"),
+            (
+                "ctrl+↑/↓ · ctrl+home/end",
+                "scroll a line · jump to top / bottom",
+            ),
             ("alt+pgup / alt+pgdn", "previous / next prompt"),
-            ("alt+e", "show / fold tool output (first 40 lines of each result)"),
-            ("alt+t", "show / fold thinking blocks (finished ones fold to one line)"),
+            (
+                "alt+e",
+                "show / fold tool output (first 40 lines of each result)",
+            ),
+            (
+                "alt+t",
+                "show / fold thinking blocks (finished ones fold to one line)",
+            ),
             ("ctrl+d", "open the next file-edit diff"),
         ],
     ),
     (
         "Model & session",
         &[
-            ("ctrl+t · shift+tab", "cycle thinking level: off → minimal → low → medium → high → xhigh"),
-            ("ctrl+l", "model picker — pin a model or switch back to auto-detect"),
+            (
+                "ctrl+t · shift+tab",
+                "cycle thinking level: off → minimal → low → medium → high → xhigh",
+            ),
+            (
+                "ctrl+l",
+                "model picker — pin a model or switch back to auto-detect",
+            ),
             ("ctrl+o", "sessions: resume / new / delete"),
             ("ctrl+s", "settings: server, sampling, theme, system prompt"),
         ],
@@ -1755,13 +1962,29 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Commands",
         &[
-            ("/clear", "clear the screen (the conversation stays in context)"),
-            ("/login", "GitHub accounts: who is logged in, log in to github.com or a GHE tenant, log out"),
+            (
+                "/clear",
+                "clear the screen (the conversation stays in context)",
+            ),
+            (
+                "/continue",
+                "resume a turn that stopped before the model answered (rate limit, lost connection)",
+            ),
+            (
+                "/login",
+                "GitHub accounts: who is logged in, log in to github.com or a GHE tenant, log out",
+            ),
             ("/help /history /models", "same as F1 · ctrl+r · ctrl+l"),
             ("/sessions /settings", "same as ctrl+o · ctrl+s"),
             ("/diff /thinking /quit", "same as ctrl+d · ctrl+t · ctrl+q"),
-            ("/usage:on /usage:off", "Copilot premium-request usage bar after the session id: used [=====     ] limit"),
-            ("/model-suggestions:on /model-suggestions:off", "the model continues your prompt as you type (sends it and recent messages to the model); Tab or → accepts"),
+            (
+                "/usage:on /usage:off",
+                "Copilot premium-request usage bar after the session id: used [=====     ] limit",
+            ),
+            (
+                "/model-suggestions:on /model-suggestions:off",
+                "the model continues your prompt as you type (sends it and recent messages to the model); Tab or → accepts",
+            ),
         ],
     ),
     (
@@ -1769,8 +1992,14 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("F1", "this help"),
             ("ctrl+q", "quit"),
-            ("in pickers", "models: enter pin · a auto · r refresh; diff: esc/q close, arrows/pgup/pgdn scroll"),
-            ("context meter", "sidebar CONTEXT: tokens vs window; │ = auto-compact threshold ([context] in config.toml)"),
+            (
+                "in pickers",
+                "models: enter pin · a auto · r refresh; diff: esc/q close, arrows/pgup/pgdn scroll",
+            ),
+            (
+                "context meter",
+                "sidebar CONTEXT: tokens vs window; │ = auto-compact threshold ([context] in config.toml)",
+            ),
         ],
     ),
 ];
@@ -1784,7 +2013,9 @@ fn help_lines(theme: &Theme) -> Vec<Line<'static>> {
         }
         lines.push(Line::from(Span::styled(
             title.to_string(),
-            theme.base().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            theme
+                .base()
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         )));
         for (k, v) in rows.iter() {
             lines.push(Line::from(vec![
@@ -1831,17 +2062,28 @@ fn draw_help(f: &mut Frame, app: &mut App) {
     app.help_scroll = app.help_scroll.min(max_scroll);
     let body = Rect::new(inner.x, inner.y, inner.width, body_h as u16);
     f.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((app.help_scroll as u16, 0)),
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((app.help_scroll as u16, 0)),
         body,
     );
     let footer = if max_scroll == 0 {
         "any key closes".to_string()
     } else {
-        format!("↑↓ pgup/pgdn scroll · esc closes   ({}/{})", app.help_scroll + 1, max_scroll + 1)
+        format!(
+            "↑↓ pgup/pgdn scroll · esc closes   ({}/{})",
+            app.help_scroll + 1,
+            max_scroll + 1
+        )
     };
     f.render_widget(
         Line::from(Span::styled(footer, theme.muted_style())),
-        Rect::new(inner.x, inner.y + inner.height.saturating_sub(1), inner.width, 1),
+        Rect::new(
+            inner.x,
+            inner.y + inner.height.saturating_sub(1),
+            inner.width,
+            1,
+        ),
     );
 }
 
@@ -1849,8 +2091,14 @@ fn draw_help(f: &mut Frame, app: &mut App) {
 mod tests {
     use super::*;
 
-    fn render_input(lines: &[&str], row: usize, col: usize, w: u16, h: u16) -> (ratatui::buffer::Buffer, u16) {
-        use ratatui::{backend::TestBackend, Terminal};
+    fn render_input(
+        lines: &[&str],
+        row: usize,
+        col: usize,
+        w: u16,
+        h: u16,
+    ) -> (ratatui::buffer::Buffer, u16) {
+        use ratatui::{Terminal, backend::TestBackend};
         let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         let (_, n) = input_metrics(&lines, w, 30);
         let editor = super::super::Editor { lines, row, col };
@@ -1865,25 +2113,66 @@ mod tests {
     }
 
     fn settings_state(sel: usize) -> SettingsState {
-        let mut st = SettingsState { sel, ..Default::default() };
-        for (i, v) in ["http://a:1", "", "0.7", "0.8", "20", "auto", "on", "auto", "2", "dark"].iter().enumerate() {
+        let mut st = SettingsState {
+            sel,
+            ..Default::default()
+        };
+        for (i, v) in [
+            "http://a:1",
+            "",
+            "0.7",
+            "0.8",
+            "20",
+            "auto",
+            "on",
+            "auto",
+            "2",
+            "dark",
+        ]
+        .iter()
+        .enumerate()
+        {
             st.edits[i] = v.to_string();
         }
         st
     }
 
     fn page_text(sel: usize) -> Vec<String> {
-        let lines = settings_lines(&settings_state(sel), "be brief", None, &Theme::by_name("dark"));
-        lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+        let lines = settings_lines(
+            &settings_state(sel),
+            "be brief",
+            None,
+            &Theme::by_name("dark"),
+        );
+        lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
     }
 
     #[test]
     fn settings_page_fits_a_24_row_terminal_and_groups_the_compaction_rows() {
         let text = page_text(0);
-        assert!(text.len() + 2 <= 24, "{} lines + border must fit 24 rows:\n{}", text.len(), text.join("\n"));
-        let at = |needle: &str| text.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("no {needle}"));
-        assert_eq!(at("context.threshold"), at("context.auto_compact") + 1, "adjacent rows");
-        assert!(text[at("context.auto_compact") - 1].contains("Context"), "under a Context heading");
+        assert!(
+            text.len() + 2 <= 24,
+            "{} lines + border must fit 24 rows:\n{}",
+            text.len(),
+            text.join("\n")
+        );
+        let at = |needle: &str| {
+            text.iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("no {needle}"))
+        };
+        assert_eq!(
+            at("context.threshold"),
+            at("context.auto_compact") + 1,
+            "adjacent rows"
+        );
+        assert!(
+            text[at("context.auto_compact") - 1].contains("Context"),
+            "under a Context heading"
+        );
         assert!(text[at("context.threshold")].contains("auto"));
         for h in ["Server", "Model", "Context", "UI & prompt"] {
             assert!(text.iter().any(|l| l.trim() == h), "heading {h}");
@@ -1892,8 +2181,20 @@ mod tests {
 
     #[test]
     fn settings_hint_follows_the_selected_row() {
-        let hint = |sel| page_text(sel).iter().rev().nth(1).unwrap().trim().to_string();
-        assert!(hint(super::super::F_THRESHOLD).contains("75%"), "{}", hint(super::super::F_THRESHOLD));
+        let hint = |sel| {
+            page_text(sel)
+                .iter()
+                .rev()
+                .nth(1)
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert!(
+            hint(super::super::F_THRESHOLD).contains("75%"),
+            "{}",
+            hint(super::super::F_THRESHOLD)
+        );
         assert!(hint(super::super::F_AUTO_COMPACT).contains("toggles"));
         assert!(hint(super::super::PROMPT_ROW).contains("prompt editor"));
         assert_eq!(super::super::SETTINGS_HINTS.len(), SETTINGS_FIELDS.len());
@@ -1901,7 +2202,11 @@ mod tests {
     }
 
     fn row_text(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> String {
-        (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string()
+        (0..w)
+            .map(|x| buf[(x, y)].symbol().to_string())
+            .collect::<String>()
+            .trim_end()
+            .to_string()
     }
 
     #[test]
@@ -1954,34 +2259,74 @@ mod tests {
         // exactly fills the 11-cell wrap width; the caret needs the spare 12th cell.
         let (buf, _) = render_input(&["abcdefghijk"], 0, 11, 14, 3);
         assert_eq!(row_text(&buf, 0, 12), "abcdefghijk");
-        assert!(buf[(11, 0)].modifier.contains(Modifier::REVERSED), "caret cell drawn in the spare column");
+        assert!(
+            buf[(11, 0)].modifier.contains(Modifier::REVERSED),
+            "caret cell drawn in the spare column"
+        );
     }
 
     #[test]
     fn caret_is_highlighted_on_its_char_and_scrolls_into_view() {
         let (buf, _) = render_input(&["hello wonderful world"], 0, 6, 14, 6);
-        assert!(buf[(0, 1)].modifier.contains(Modifier::REVERSED), "caret on the 'w' that starts row 1");
+        assert!(
+            buf[(0, 1)].modifier.contains(Modifier::REVERSED),
+            "caret on the 'w' that starts row 1"
+        );
         // five-row cap: a 40-line input shows the caret's neighbourhood, not the top
         let many: Vec<&str> = std::iter::repeat_n("line", 40).collect();
         let (buf, n) = render_input(&many, 39, 4, 14, 12);
         assert_eq!(n, 10); // 30/3
-        assert!(buf[(4, n - 1)].modifier.contains(Modifier::REVERSED), "caret on the last visible row");
+        assert!(
+            buf[(4, n - 1)].modifier.contains(Modifier::REVERSED),
+            "caret on the last visible row"
+        );
     }
 
     #[test]
     fn wide_glyph_rows_stay_inside_the_box() {
         let (buf, n) = render_input(&["日本語日本語日本語"], 0, 0, 14, 6);
         assert_eq!(n, 2, "9 glyphs × 2 cells = 18 cells over an 11-cell width");
-        assert_eq!(row_text(&buf, 0, 12).chars().filter(|c| !c.is_whitespace()).count(), 5);
+        assert_eq!(
+            row_text(&buf, 0, 12)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .count(),
+            5
+        );
     }
 
-    fn popup_screen(items: &[(&str, &str)], sel: usize, input: &str, token_start: usize, w: u16) -> ratatui::buffer::Buffer {
+    fn popup_screen(
+        items: &[(&str, &str)],
+        sel: usize,
+        input: &str,
+        token_start: usize,
+        w: u16,
+    ) -> ratatui::buffer::Buffer {
         use super::super::complete::{Context, Item, Kind, Popup};
-        use ratatui::{backend::TestBackend, Terminal};
-        let editor = super::super::Editor { lines: vec![input.into()], row: 0, col: input.chars().count() };
+        use ratatui::{Terminal, backend::TestBackend};
+        let editor = super::super::Editor {
+            lines: vec![input.into()],
+            row: 0,
+            col: input.chars().count(),
+        };
         let popup = Some(Popup {
-            ctx: Context { kind: Kind::File, row: 0, start: token_start, end: input.chars().count(), at: true, query: String::new() },
-            items: items.iter().map(|(l, d)| Item { value: l.to_string(), label: l.to_string(), detail: d.to_string(), is_dir: false }).collect(),
+            ctx: Context {
+                kind: Kind::File,
+                row: 0,
+                start: token_start,
+                end: input.chars().count(),
+                at: true,
+                query: String::new(),
+            },
+            items: items
+                .iter()
+                .map(|(l, d)| Item {
+                    value: l.to_string(),
+                    label: l.to_string(),
+                    detail: d.to_string(),
+                    is_dir: false,
+                })
+                .collect(),
             sel,
             moved: false,
             explicit: false,
@@ -1990,7 +2335,14 @@ mod tests {
         term.draw(|f| {
             let body = Rect::new(0, 1, w, 14);
             let inner = Rect::new(1, 17, w - 2, 1);
-            draw_completion(f, &editor, popup.as_ref(), inner, body, &Theme::by_name("dark"));
+            draw_completion(
+                f,
+                &editor,
+                popup.as_ref(),
+                inner,
+                body,
+                &Theme::by_name("dark"),
+            );
         })
         .unwrap();
         term.backend().buffer().clone()
@@ -2004,23 +2356,49 @@ mod tests {
     fn popup_floats_above_the_input_anchored_at_the_token() {
         let buf = popup_screen(&[("src/a.rs", ""), ("src/b.rs", "")], 0, "see @sr", 4, 60);
         let rows = screen_text(&buf, 60);
-        let top = rows.iter().position(|r| r.contains('┌')).expect("popup top border");
-        assert!(rows[top + 1].contains("src/a.rs") && rows[top + 2].contains("src/b.rs"), "{rows:?}");
+        let top = rows
+            .iter()
+            .position(|r| r.contains('┌'))
+            .expect("popup top border");
+        assert!(
+            rows[top + 1].contains("src/a.rs") && rows[top + 2].contains("src/b.rs"),
+            "{rows:?}"
+        );
         assert!(rows[top + 3].contains('└'), "{rows:?}");
         assert!(top + 3 < 17, "ends above the input row (y=17): {rows:?}");
-        assert_eq!(rows[top + 1].find('│'), Some(5), "left edge under the token (x=1 + 4 cells)");
+        assert_eq!(
+            rows[top + 1].find('│'),
+            Some(5),
+            "left edge under the token (x=1 + 4 cells)"
+        );
         // selected row is reversed, the other is not
-        assert!(buf[(7, (top + 1) as u16)].modifier.contains(Modifier::REVERSED));
-        assert!(!buf[(7, (top + 2) as u16)].modifier.contains(Modifier::REVERSED));
+        assert!(
+            buf[(7, (top + 1) as u16)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            !buf[(7, (top + 2) as u16)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
     }
 
     #[test]
     fn popup_scrolls_to_keep_the_selection_visible_and_shows_position() {
-        let items: Vec<(String, String)> = (0..20).map(|i| (format!("file{i:02}"), String::new())).collect();
-        let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let items: Vec<(String, String)> = (0..20)
+            .map(|i| (format!("file{i:02}"), String::new()))
+            .collect();
+        let refs: Vec<(&str, &str)> = items
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
         let buf = popup_screen(&refs, 15, "@f", 0, 60);
         let text = screen_text(&buf, 60).join("\n");
-        assert!(text.contains("file15") && !text.contains("file00"), "window follows the selection:\n{text}");
+        assert!(
+            text.contains("file15") && !text.contains("file00"),
+            "window follows the selection:\n{text}"
+        );
         assert!(text.contains("16/20"), "position indicator:\n{text}");
     }
 
@@ -2031,10 +2409,20 @@ mod tests {
         let rows = screen_text(&buf, 40);
         let top = rows.iter().position(|r| r.contains('┌')).unwrap();
         let chars: Vec<char> = rows[top].chars().collect();
-        assert_eq!(chars.iter().rposition(|&c| c == '┐'), Some(39), "right edge flush with the screen: {rows:?}");
+        assert_eq!(
+            chars.iter().rposition(|&c| c == '┐'),
+            Some(39),
+            "right edge flush with the screen: {rows:?}"
+        );
         let label_row = &rows[top + 1];
-        assert!(label_row.contains("file_name.rs") && label_row.contains('…'), "{rows:?}");
-        assert!(!label_row.contains("very/"), "head is cut, tail kept: {rows:?}");
+        assert!(
+            label_row.contains("file_name.rs") && label_row.contains('…'),
+            "{rows:?}"
+        );
+        assert!(
+            !label_row.contains("very/"),
+            "head is cut, tail kept: {rows:?}"
+        );
         assert!(label_row.chars().count() <= 40);
     }
 
@@ -2042,23 +2430,38 @@ mod tests {
     fn popup_shows_details_for_commands() {
         let buf = popup_screen(&[("/clear", "clear the screen")], 0, "/cl", 0, 60);
         let text = screen_text(&buf, 60).join("\n");
-        assert!(text.contains("/clear") && text.contains("clear the screen"), "{text}");
+        assert!(
+            text.contains("/clear") && text.contains("clear the screen"),
+            "{text}"
+        );
     }
 
     #[test]
     fn sidebar_wraps_long_lines_instead_of_clipping() {
-        use ratatui::{backend::TestBackend, Terminal};
+        use ratatui::{Terminal, backend::TestBackend};
         let lines = vec![
             Line::from("  ☁ claude-sonnet-5.5 [gh] (high)"),
             Line::from("    ⚠ no /chat/completions support"),
         ];
         let mut term = Terminal::new(TestBackend::new(30, 8)).unwrap();
-        term.draw(|f| draw_sidebar(f, Rect::new(0, 0, 30, 8), lines.clone())).unwrap();
+        term.draw(|f| draw_sidebar(f, Rect::new(0, 0, 30, 8), lines.clone()))
+            .unwrap();
         let buf = term.backend().buffer().clone();
-        let text: String = (0..8).map(|y| row_text(&buf, y, 30)).collect::<Vec<_>>().join(" ");
+        let text: String = (0..8)
+            .map(|y| row_text(&buf, y, 30))
+            .collect::<Vec<_>>()
+            .join(" ");
         let squashed: String = text.split_whitespace().collect();
-        for needle in ["claude-sonnet-5.5", "[gh]", "(high)", "no/chat/completionssupport"] {
-            assert!(squashed.contains(needle), "{needle:?} fully visible in: {text:?}");
+        for needle in [
+            "claude-sonnet-5.5",
+            "[gh]",
+            "(high)",
+            "no/chat/completionssupport",
+        ] {
+            assert!(
+                squashed.contains(needle),
+                "{needle:?} fully visible in: {text:?}"
+            );
         }
         // the 33-cell model line really did wrap: no single row holds all of it
         let rows: Vec<String> = (0..8).map(|y| row_text(&buf, y, 30)).collect();
@@ -2069,19 +2472,33 @@ mod tests {
     #[test]
     fn tool_rows_are_one_wrappable_line_with_unknown_names_flagged() {
         let theme = Theme::by_name("dark");
-        let rows = tool_rows(&["read".into(), "web_fetch".into()], &["web_serach".into()], &theme);
+        let rows = tool_rows(
+            &["read".into(), "web_fetch".into()],
+            &["web_serach".into()],
+            &theme,
+        );
         assert_eq!(rows.len(), 1, "one line, the sidebar wraps it");
         let text: String = rows[0].spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "  read · web_fetch · web_serach?");
         let warn = rows[0].spans.last().unwrap();
         assert_eq!(warn.style.fg, Some(theme.warning));
         let only_bad = tool_rows(&[], &["x".into()], &theme);
-        assert_eq!(only_bad[0].spans.iter().map(|s| s.content.as_ref()).collect::<String>(), "  x?");
+        assert_eq!(
+            only_bad[0]
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>(),
+            "  x?"
+        );
         assert!(tool_rows(&[], &[], &theme).is_empty());
     }
 
     fn plain(lines: &[Line<'static>]) -> Vec<String> {
-        lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+        lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
     }
 
     fn tool(name: &str, args: &str, status: ToolStatus, stats: Option<(usize, usize)>) -> Block {
@@ -2099,40 +2516,91 @@ mod tests {
     #[test]
     fn tool_rows_lead_with_status_and_a_compact_target() {
         let t = Theme::by_name("dark");
-        let ok = tool("read", r#"{"path": "Cargo.toml", "start_line": 1, "end_line": 3}"#, ToolStatus::Success, None);
-        assert_eq!(plain(&block_lines(&ok, &t, true, false)), ["✓ read Cargo.toml:1-3", "  42 lines"]);
-        let run = tool("bash", r#"{"command": "cargo test"}"#, ToolStatus::Running, None);
-        assert_eq!(plain(&block_lines(&run, &t, true, false)), ["… bash cargo test"], "no summary while running");
-        let bad = tool("edit", r#"{"path": "a.rs"}"#, ToolStatus::Failed, Some((1, 1)));
-        assert_eq!(plain(&block_lines(&bad, &t, true, false))[0], "✗ edit a.rs", "no diff stats on failure");
-        let edit = tool("edit", r#"{"path": "a.rs"}"#, ToolStatus::Success, Some((3, 1)));
-        assert_eq!(plain(&block_lines(&edit, &t, true, false))[0], "✓ edit a.rs  +3 −1");
+        let ok = tool(
+            "read",
+            r#"{"path": "Cargo.toml", "start_line": 1, "end_line": 3}"#,
+            ToolStatus::Success,
+            None,
+        );
+        assert_eq!(
+            plain(&block_lines(&ok, &t, true, false)),
+            ["✓ read Cargo.toml:1-3", "  42 lines"]
+        );
+        let run = tool(
+            "bash",
+            r#"{"command": "cargo test"}"#,
+            ToolStatus::Running,
+            None,
+        );
+        assert_eq!(
+            plain(&block_lines(&run, &t, true, false)),
+            ["… bash cargo test"],
+            "no summary while running"
+        );
+        let bad = tool(
+            "edit",
+            r#"{"path": "a.rs"}"#,
+            ToolStatus::Failed,
+            Some((1, 1)),
+        );
+        assert_eq!(
+            plain(&block_lines(&bad, &t, true, false))[0],
+            "✗ edit a.rs",
+            "no diff stats on failure"
+        );
+        let edit = tool(
+            "edit",
+            r#"{"path": "a.rs"}"#,
+            ToolStatus::Success,
+            Some((3, 1)),
+        );
+        assert_eq!(
+            plain(&block_lines(&edit, &t, true, false))[0],
+            "✓ edit a.rs  +3 −1"
+        );
     }
 
     #[test]
     fn expanded_tool_output_replaces_the_summary_and_reports_the_rest() {
         let t = Theme::by_name("dark");
         let mut b = tool("bash", r#"{"command": "ls"}"#, ToolStatus::Success, None);
-        assert_eq!(plain(&block_lines(&b, &t, true, true)), ["✓ bash ls", "  line1", "  line2", "  line3"]);
+        assert_eq!(
+            plain(&block_lines(&b, &t, true, true)),
+            ["✓ bash ls", "  line1", "  line2", "  line3"]
+        );
         if let Block::Tool { output, .. } = &mut b {
             *output = (0..60).map(|i| format!("r{i}\n")).collect();
         }
         let rows = plain(&block_lines(&b, &t, true, true));
         assert_eq!(rows.len(), 1 + EXPANDED_TOOL_LINES + 1);
         assert_eq!(rows.last().unwrap(), "  … 20 more lines");
-        assert_eq!(plain(&block_lines(&b, &t, true, false)), ["✓ bash ls", "  42 lines"], "collapsed keeps the summary");
+        assert_eq!(
+            plain(&block_lines(&b, &t, true, false)),
+            ["✓ bash ls", "  42 lines"],
+            "collapsed keeps the summary"
+        );
         if let Block::Tool { output, .. } = &mut b {
             output.clear();
         }
-        assert_eq!(plain(&block_lines(&b, &t, true, true)).len(), 2, "no stored output: summary stays");
+        assert_eq!(
+            plain(&block_lines(&b, &t, true, true)).len(),
+            2,
+            "no stored output: summary stays"
+        );
     }
 
     #[test]
     fn finished_thinking_folds_and_live_thinking_stays_open() {
         let t = Theme::by_name("dark");
-        let b = Block::Thinking { text: "one\ntwo\nthree".into() };
+        let b = Block::Thinking {
+            text: "one\ntwo\nthree".into(),
+        };
         assert_eq!(block_lines(&b, &t, true, false).len(), 1);
-        assert_eq!(block_lines(&b, &t, false, false).len(), 4, "header + 3 lines");
+        assert_eq!(
+            block_lines(&b, &t, false, false).len(),
+            4,
+            "header + 3 lines"
+        );
     }
 
     #[test]
@@ -2152,15 +2620,40 @@ mod tests {
             .join("\n");
         // chords bound in `main_keys` / the Alt block / the history overlay
         for chord in [
-            "ctrl+j", "ctrl+c", "ctrl+r", "ctrl+a", "ctrl+e", "ctrl+u", "ctrl+k", "ctrl+w", "ctrl+t",
-            "ctrl+l", "ctrl+o", "ctrl+s", "ctrl+d", "ctrl+q", "shift+tab", "alt+d", "alt+b", "alt+e",
-            "alt+t", "alt+pgup", "alt+↑", "ctrl+home", "F1", "tab", "pgup",
+            "ctrl+j",
+            "ctrl+c",
+            "ctrl+r",
+            "ctrl+a",
+            "ctrl+e",
+            "ctrl+u",
+            "ctrl+k",
+            "ctrl+w",
+            "ctrl+t",
+            "ctrl+l",
+            "ctrl+o",
+            "ctrl+s",
+            "ctrl+d",
+            "ctrl+q",
+            "shift+tab",
+            "alt+d",
+            "alt+b",
+            "alt+e",
+            "alt+t",
+            "alt+pgup",
+            "alt+↑",
+            "ctrl+home",
+            "F1",
+            "tab",
+            "pgup",
         ] {
             assert!(text.contains(chord), "help is missing {chord}");
         }
         // every slash command appears (they share rows, so look for the bare name)
         for (name, _) in crate::tui::complete::SLASH_COMMANDS {
-            assert!(text.contains(&format!("/{name}")), "help is missing /{name}");
+            assert!(
+                text.contains(&format!("/{name}")),
+                "help is missing /{name}"
+            );
         }
     }
 
@@ -2183,8 +2676,14 @@ mod tests {
         let theme = Theme::by_name("dark");
         let lines = help_lines(&theme);
         let tall = help_total_rows(&lines, 100);
-        assert!(tall > 20, "help is long enough to need scrolling on a small terminal: {tall}");
-        assert!(help_total_rows(&lines, 40) > tall, "narrower terminals wrap to more rows");
+        assert!(
+            tall > 20,
+            "help is long enough to need scrolling on a small terminal: {tall}"
+        );
+        assert!(
+            help_total_rows(&lines, 40) > tall,
+            "narrower terminals wrap to more rows"
+        );
     }
 
     #[test]
@@ -2192,14 +2691,23 @@ mod tests {
         let base = Style::default();
         let hit = Style::default().add_modifier(Modifier::BOLD);
         let spans = highlight_spans("fix the parser", &[(0, 3), (8, 14)], base, hit);
-        let parts: Vec<(&str, bool)> = spans.iter().map(|s| (s.content.as_ref(), s.style == hit)).collect();
+        let parts: Vec<(&str, bool)> = spans
+            .iter()
+            .map(|s| (s.content.as_ref(), s.style == hit))
+            .collect();
         assert_eq!(parts, [("fix", true), (" the ", false), ("parser", true)]);
         assert_eq!(highlight_spans("abc", &[], base, hit).len(), 1);
-        assert_eq!(highlight_spans("abc", &[(2, 99)], base, hit)[1].content.as_ref(), "c", "ranges clamp");
+        assert_eq!(
+            highlight_spans("abc", &[(2, 99)], base, hit)[1]
+                .content
+                .as_ref(),
+            "c",
+            "ranges clamp"
+        );
     }
 
     fn history_screen(st: &HistSearchState, w: u16, h: u16) -> Vec<String> {
-        use ratatui::{backend::TestBackend, Terminal};
+        use ratatui::{Terminal, backend::TestBackend};
         let theme = Theme::by_name("dark");
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| draw_history_view(f, &theme, st)).unwrap();
@@ -2218,22 +2726,41 @@ mod tests {
         let all = rows.join("\n");
         assert!(rows[1].contains("search pars"), "{all}");
         assert!(rows.iter().any(|r| r.contains("  fix the parser")), "{all}");
-        assert!(rows.iter().any(|r| r.contains("→ parser tests  (+1 lines)")), "{all}");
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("→ parser tests  (+1 lines)")),
+            "{all}"
+        );
         assert!(rows[10].starts_with("│2/2  enter use"), "{all}");
     }
 
     #[test]
     fn history_search_explains_empty_states() {
         let none = HistSearchState::default();
-        assert!(history_screen(&none, 70, 8).join("\n").contains("no saved prompts yet"));
-        let miss = HistSearchState { query: "zzz".into(), ..Default::default() };
-        assert!(history_screen(&miss, 70, 8).join("\n").contains("no prompt contains all of those words"));
+        assert!(
+            history_screen(&none, 70, 8)
+                .join("\n")
+                .contains("no saved prompts yet")
+        );
+        let miss = HistSearchState {
+            query: "zzz".into(),
+            ..Default::default()
+        };
+        assert!(
+            history_screen(&miss, 70, 8)
+                .join("\n")
+                .contains("no prompt contains all of those words")
+        );
     }
 
     #[test]
     fn history_search_scrolls_to_keep_the_selection_visible() {
         let results: Vec<String> = (0..30).map(|i| format!("prompt number {i}")).collect();
-        let st = HistSearchState { query: String::new(), sel: 25, results };
+        let st = HistSearchState {
+            query: String::new(),
+            sel: 25,
+            results,
+        };
         let rows = history_screen(&st, 60, 10).join("\n");
         assert!(rows.contains("→ prompt number 25"), "{rows}");
         assert!(!rows.contains("prompt number 0\n"), "{rows}");
@@ -2244,14 +2771,32 @@ mod tests {
         // Activity display is generic across servers (see AGENTS.md): any live server whose
         // label is non-empty shows its `↻ <label>` line, rust-analyzer or not.
         let act = vec![
-            ("rust-analyzer".to_string(), "cargo check 3/10 30%".to_string()),
+            (
+                "rust-analyzer".to_string(),
+                "cargo check 3/10 30%".to_string(),
+            ),
             ("pyright".to_string(), String::new()),
             ("tsserver".to_string(), "Indexing 40%".to_string()),
         ];
-        assert_eq!(lsp_activity_of(&act, "rust-analyzer", true), Some("cargo check 3/10 30%"));
-        assert_eq!(lsp_activity_of(&act, "rust-analyzer", false), None, "a dead server is not working");
-        assert_eq!(lsp_activity_of(&act, "pyright", true), None, "an empty label is nothing");
-        assert_eq!(lsp_activity_of(&act, "tsserver", true), Some("Indexing 40%"), "any server's activity shows");
+        assert_eq!(
+            lsp_activity_of(&act, "rust-analyzer", true),
+            Some("cargo check 3/10 30%")
+        );
+        assert_eq!(
+            lsp_activity_of(&act, "rust-analyzer", false),
+            None,
+            "a dead server is not working"
+        );
+        assert_eq!(
+            lsp_activity_of(&act, "pyright", true),
+            None,
+            "an empty label is nothing"
+        );
+        assert_eq!(
+            lsp_activity_of(&act, "tsserver", true),
+            Some("Indexing 40%"),
+            "any server's activity shows"
+        );
         assert_eq!(lsp_activity_of(&act, "gopls", true), None);
         assert_eq!(lsp_activity_of(&[], "rust-analyzer", true), None);
     }
@@ -2265,12 +2810,24 @@ mod tests {
 
     #[test]
     fn fit_hints_drops_lowest_priority_first_and_keeps_order() {
-        let segs = [("enter send", 0), ("F1 help", 1), ("tab complete", 3), ("ctrl+l models", 5)];
-        assert_eq!(fit_hints(&segs, 200), "enter send · F1 help · tab complete · ctrl+l models");
+        let segs = [
+            ("enter send", 0),
+            ("F1 help", 1),
+            ("tab complete", 3),
+            ("ctrl+l models", 5),
+        ];
+        assert_eq!(
+            fit_hints(&segs, 200),
+            "enter send · F1 help · tab complete · ctrl+l models"
+        );
         assert_eq!(fit_hints(&segs, 40), "enter send · F1 help · tab complete");
         assert_eq!(fit_hints(&segs, 20), "enter send · F1 help");
         assert_eq!(fit_hints(&segs, 10), "enter send");
-        assert_eq!(fit_hints(&segs, 3), "", "nothing fits: show nothing rather than clip");
+        assert_eq!(
+            fit_hints(&segs, 3),
+            "",
+            "nothing fits: show nothing rather than clip"
+        );
     }
 
     #[test]
@@ -2321,17 +2878,39 @@ mod tests {
         assert_eq!(usage_bar_cells(0, 300, 10), "          ");
         assert_eq!(usage_bar_cells(150, 300, 10), "=====     ");
         assert_eq!(usage_bar_cells(300, 300, 10), "==========");
-        assert_eq!(usage_bar_cells(450, 300, 10), "==========", "overage stays inside the bar");
-        assert_eq!(usage_bar_cells(5, 0, 4), "    ", "no limit never divides by zero");
+        assert_eq!(
+            usage_bar_cells(450, 300, 10),
+            "==========",
+            "overage stays inside the bar"
+        );
+        assert_eq!(
+            usage_bar_cells(5, 0, 4),
+            "    ",
+            "no limit never divides by zero"
+        );
     }
 
     #[test]
     fn usage_text_adapts_to_the_room() {
-        let q = crate::copilot::Quota { used: 142, limit: 300, unlimited: false };
-        assert_eq!(usage_text(&q, 40).unwrap().0, "  T.U: 142 [======       ] 300");
+        let q = crate::copilot::Quota {
+            used: 142,
+            limit: 300,
+            unlimited: false,
+        };
+        assert_eq!(
+            usage_text(&q, 40).unwrap().0,
+            "  T.U: 142 [======       ] 300"
+        );
         assert_eq!(usage_text(&q, 15).unwrap().0, "  T.U: 142/300");
-        assert!(usage_text(&q, 8).is_none(), "too narrow: nothing rather than a clipped bar");
-        let u = crate::copilot::Quota { used: 0, limit: 0, unlimited: true };
+        assert!(
+            usage_text(&q, 8).is_none(),
+            "too narrow: nothing rather than a clipped bar"
+        );
+        let u = crate::copilot::Quota {
+            used: 0,
+            limit: 0,
+            unlimited: true,
+        };
         assert_eq!(usage_text(&u, 40).unwrap().0, "  T.U: ∞");
     }
 
@@ -2339,7 +2918,11 @@ mod tests {
     fn usage_color_warns_then_errors_and_mutes_when_stale() {
         let theme = Theme::by_name("dark");
         let at = |used, stale| {
-            let q = crate::copilot::Quota { used, limit: 100, unlimited: false };
+            let q = crate::copilot::Quota {
+                used,
+                limit: 100,
+                unlimited: false,
+            };
             usage_spans(&q, stale, 40, &theme)[0].style.fg
         };
         assert_eq!(at(50, false), Some(theme.accent));

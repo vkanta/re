@@ -34,8 +34,10 @@ fn is_word_char(c: char) -> bool {
 /// Chars that, glued to the front of a word, mean it is not prose (`src/tui`, `@file`, `--flag`,
 /// `snake_case`, `v1.2`, `a:b`).
 fn glues(c: char) -> bool {
-    matches!(c, '/' | '\\' | '@' | '.' | '_' | '-' | ':' | '$' | '#' | '%' | '=' | '~' | '<' | '>')
-        || c.is_ascii_digit()
+    matches!(
+        c,
+        '/' | '\\' | '@' | '.' | '_' | '-' | ':' | '$' | '#' | '%' | '=' | '~' | '<' | '>'
+    ) || c.is_ascii_digit()
 }
 
 /// Lowercased words of `text` that are prose: letters only, not glued to path/flag/identifier
@@ -105,7 +107,10 @@ impl Suggester {
                     if w.chars().count() >= MIN_WORD {
                         *self.words.entry(w.clone()).or_insert(0) += 1;
                         if !prev.is_empty() {
-                            *self.follows.entry((prev.to_string(), w.clone())).or_insert(0) += 1;
+                            *self
+                                .follows
+                                .entry((prev.to_string(), w.clone()))
+                                .or_insert(0) += 1;
                         }
                     }
                     prev = w;
@@ -124,7 +129,10 @@ impl Suggester {
             return None; // slash-command popup territory
         }
         let chars: Vec<char> = line.chars().collect();
-        let start = chars.iter().rposition(|c| !is_word_char(*c)).map_or(0, |i| i + 1);
+        let start = chars
+            .iter()
+            .rposition(|c| !is_word_char(*c))
+            .map_or(0, |i| i + 1);
         let typed: String = chars[start..].iter().collect();
         let prefix_len = typed.trim_start_matches('\'').chars().count();
         if prefix_len < MIN_PREFIX || (start > 0 && glues(chars[start - 1])) {
@@ -134,7 +142,9 @@ impl Suggester {
             return None; // inside an inline-code span
         }
         let prefix = typed.trim_start_matches('\'').to_lowercase();
-        let prev = line_words(&chars[..start].iter().collect::<String>()).pop().unwrap_or_default();
+        let prev = line_words(&chars[..start].iter().collect::<String>())
+            .pop()
+            .unwrap_or_default();
         let mut best: Option<(&str, u32)> = None;
         for (word, count) in self.words.range(prefix.clone()..) {
             if !word.starts_with(&prefix) {
@@ -146,7 +156,10 @@ impl Suggester {
             let follow = if prev.is_empty() {
                 0
             } else {
-                self.follows.get(&(prev.clone(), word.clone())).copied().unwrap_or(0)
+                self.follows
+                    .get(&(prev.clone(), word.clone()))
+                    .copied()
+                    .unwrap_or(0)
             };
             let score = count + FOLLOW_WEIGHT * follow;
             // Ascending iteration + strict `>` keeps the alphabetically first among equals.
@@ -179,21 +192,31 @@ pub fn model_eligible(ed: &Editor) -> bool {
 
 /// The caret sits at the very end of the text.
 pub fn at_end(ed: &Editor) -> bool {
-    ed.lines.get(ed.row).is_some_and(|l| ed.row + 1 == ed.lines.len() && ed.col == l.chars().count())
+    ed.lines
+        .get(ed.row)
+        .is_some_and(|l| ed.row + 1 == ed.lines.len() && ed.col == l.chars().count())
 }
 
 fn is_command(ed: &Editor) -> bool {
-    ed.lines.first().is_some_and(|l| l.trim_start().starts_with('/'))
+    ed.lines
+        .first()
+        .is_some_and(|l| l.trim_start().starts_with('/'))
 }
 
 /// Turn raw model output into the text to append after `typed`: first line only, a repeated
 /// copy of what was typed dropped, wrapping quotes / code fences removed, capped in length.
 /// A leading space is kept (the continuation may start a new word). `None` when nothing is left.
 pub fn clean_model_output(raw: &str, typed: &str) -> Option<String> {
-    let line = raw.trim_start_matches(['\n', '\r']).lines().next().unwrap_or("");
+    let line = raw
+        .trim_start_matches(['\n', '\r'])
+        .lines()
+        .next()
+        .unwrap_or("");
     let line = line.trim_end();
     let line = line.strip_prefix(typed).unwrap_or(line);
-    let line = line.trim_start_matches(['"', '`']).trim_end_matches(['"', '`']);
+    let line = line
+        .trim_start_matches(['"', '`'])
+        .trim_end_matches(['"', '`']);
     if line.trim().is_empty() {
         return None;
     }
@@ -305,7 +328,13 @@ mod tests {
 
     #[test]
     fn the_word_that_follows_the_previous_word_wins() {
-        let s = learned(&["add tests", "add tests", "write testing notes", "write testing notes", "write testing notes"]);
+        let s = learned(&[
+            "add tests",
+            "add tests",
+            "write testing notes",
+            "write testing notes",
+            "write testing notes",
+        ]);
         // "testing" is more frequent overall, but "tests" follows "add".
         assert_eq!(ask(&s, "add tes").as_deref(), Some("ts"));
         assert_eq!(ask(&s, "write tes").as_deref(), Some("ting"));
@@ -332,7 +361,11 @@ mod tests {
         assert_eq!(ask(&s, "my_refac"), None, "identifier");
         assert_eq!(ask(&s, "v2refac"), None, "digit-glued");
         assert_eq!(ask(&s, "use `refac"), None, "open code span");
-        assert_eq!(ask(&s, "use `x` and refac").as_deref(), Some("tor"), "closed span");
+        assert_eq!(
+            ask(&s, "use `x` and refac").as_deref(),
+            Some("tor"),
+            "closed span"
+        );
     }
 
     #[test]
@@ -340,12 +373,24 @@ mod tests {
         let s = learned(&["refactor the parser"]);
         assert_eq!(ask(&s, "/refac"), None);
         assert_eq!(ask(&s, "  /refac"), None);
-        assert_eq!(ask(&s, "/help\nrefac").as_deref(), Some("tor"), "only the first line is a command");
-        assert_eq!(ask(&s, "x\n/refac"), None, "a later line's `/word` is path-like");
+        assert_eq!(
+            ask(&s, "/help\nrefac").as_deref(),
+            Some("tor"),
+            "only the first line is a command"
+        );
+        assert_eq!(
+            ask(&s, "x\n/refac"),
+            None,
+            "a later line's `/word` is path-like"
+        );
         let mut e = ed("refac\nnext");
         e.row = 0;
         e.col = 5;
-        assert_eq!(s.suggest(&e), None, "not the last line: → must still move down");
+        assert_eq!(
+            s.suggest(&e),
+            None,
+            "not the last line: → must still move down"
+        );
     }
 
     #[test]
@@ -381,7 +426,11 @@ mod tests {
     fn apostrophes_belong_to_words() {
         let s = learned(&["don't stop"]);
         assert_eq!(ask(&s, "don'").as_deref(), Some("t"));
-        assert_eq!(ask(&s, "'sto").as_deref(), Some("p"), "a leading quote is not part of the word");
+        assert_eq!(
+            ask(&s, "'sto").as_deref(),
+            Some("p"),
+            "a leading quote is not part of the word"
+        );
     }
 
     #[test]
@@ -418,7 +467,10 @@ mod tests {
     fn model_requests_need_text_a_trailing_caret_and_no_command() {
         assert!(model_eligible(&ed("please refactor")));
         assert!(!model_eligible(&ed("short")), "too little to go on");
-        assert!(!model_eligible(&ed("/model-suggestions:on please")), "command line");
+        assert!(
+            !model_eligible(&ed("/model-suggestions:on please")),
+            "command line"
+        );
         let mut e = ed("please refactor the parser");
         e.col = 6;
         assert!(!model_eligible(&e), "caret mid-line");
@@ -429,16 +481,30 @@ mod tests {
     fn model_output_is_cleaned_to_one_short_continuation() {
         let c = |raw: &str| clean_model_output(raw, "fix the b");
         assert_eq!(c("ug in the parser").as_deref(), Some("ug in the parser"));
-        assert_eq!(c("fix the bug in x").as_deref(), Some("ug in x"), "repeated prefix dropped");
+        assert_eq!(
+            c("fix the bug in x").as_deref(),
+            Some("ug in x"),
+            "repeated prefix dropped"
+        );
         assert_eq!(c("\"ug now\"").as_deref(), Some("ug now"), "quotes dropped");
-        assert_eq!(c("ug\nsecond line").as_deref(), Some("ug"), "first line only");
-        assert_eq!(clean_model_output(" and more", "fix it").as_deref(), Some(" and more"));
+        assert_eq!(
+            c("ug\nsecond line").as_deref(),
+            Some("ug"),
+            "first line only"
+        );
+        assert_eq!(
+            clean_model_output(" and more", "fix it").as_deref(),
+            Some(" and more")
+        );
         assert_eq!(c("   "), None);
         assert_eq!(c(""), None);
         assert_eq!(c("fix the b"), None, "nothing new");
         let long = "word ".repeat(40);
         let out = clean_model_output(&long, "x").unwrap();
-        assert!(out.chars().count() <= MODEL_MAX_CHARS && out.ends_with("word"), "{out:?}");
+        assert!(
+            out.chars().count() <= MODEL_MAX_CHARS && out.ends_with("word"),
+            "{out:?}"
+        );
     }
 
     #[test]

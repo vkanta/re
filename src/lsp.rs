@@ -185,7 +185,11 @@ struct Published {
 fn save_support_of(sync: &Value) -> Option<bool> {
     match sync.get("save")? {
         Value::Bool(true) => Some(false),
-        Value::Object(o) => Some(o.get("includeText").and_then(Value::as_bool).unwrap_or(false)),
+        Value::Object(o) => Some(
+            o.get("includeText")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        ),
         _ => None,
     }
 }
@@ -216,7 +220,12 @@ impl Task {
     /// Fold a `begin` or `report` value into the task: a report that leaves a field out keeps
     /// what `begin` said (servers send the title once).
     fn update(&mut self, value: &Value) {
-        let text = |k: &str| value.get(k).and_then(Value::as_str).map(|t| t.trim().to_string());
+        let text = |k: &str| {
+            value
+                .get(k)
+                .and_then(Value::as_str)
+                .map(|t| t.trim().to_string())
+        };
         if let Some(t) = text("title") {
             self.title = t;
         }
@@ -233,12 +242,21 @@ fn parse_diags(list: &[Value]) -> Vec<Diag> {
     list.iter()
         .map(|d| {
             let start = d.get("range").and_then(|r| r.get("start"));
-            let pos = |key: &str| start.and_then(|s| s.get(key)).and_then(Value::as_u64).unwrap_or(0);
+            let pos = |key: &str| {
+                start
+                    .and_then(|s| s.get(key))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+            };
             Diag {
                 line: pos("line") + 1,
                 col: pos("character") + 1,
                 severity: d.get("severity").and_then(Value::as_u64).unwrap_or(1),
-                message: d.get("message").and_then(Value::as_str).unwrap_or("").to_string(),
+                message: d
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
             }
         })
         .collect()
@@ -395,14 +413,25 @@ impl LspClient {
         let diags = self.inner.diags.lock().await;
         let mut errors: Vec<Diag> = diags
             .get(&uri)
-            .map(|p| p.items.iter().filter(|d| d.severity == 1).cloned().collect())
+            .map(|p| {
+                p.items
+                    .iter()
+                    .filter(|d| d.severity == 1)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         errors.sort_by_key(|d| (d.line, d.col));
         Ok(errors)
     }
 
     async fn generation(&self, uri: &str) -> u64 {
-        self.inner.diags.lock().await.get(uri).map_or(0, |p| p.generation)
+        self.inner
+            .diags
+            .lock()
+            .await
+            .get(uri)
+            .map_or(0, |p| p.generation)
     }
 
     async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
@@ -410,7 +439,9 @@ impl LspClient {
             bail!("lsp server `{}` is down", self.name);
         }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let frame = encode_frame(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        let frame = encode_frame(
+            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+        );
         let (tx, rx) = oneshot::channel();
         self.inner.pending.lock().await.insert(id, tx);
         if self.tx.send(frame).is_err() {
@@ -429,7 +460,9 @@ impl LspClient {
     }
 
     fn notify(&self, method: &str, params: Value) {
-        let _ = self.tx.send(encode_frame(&json!({ "jsonrpc": "2.0", "method": method, "params": params })));
+        let _ = self.tx.send(encode_frame(
+            &json!({ "jsonrpc": "2.0", "method": method, "params": params }),
+        ));
     }
 
     /// Open or update a file in the server and request diagnostics. Safe to call repeatedly;
@@ -510,7 +543,10 @@ impl LspClient {
         let was_open = self.opened.lock().await.remove(&uri);
         self.versions.lock().await.remove(&uri);
         if was_open {
-            self.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }));
+            self.notify(
+                "textDocument/didClose",
+                json!({ "textDocument": { "uri": uri } }),
+            );
             // type 3 = Deleted
             self.notify(
                 "workspace/didChangeWatchedFiles",
@@ -537,7 +573,10 @@ impl LspClient {
             .iter()
             .map(|(p, t)| json!({ "uri": path_to_uri(p), "type": t }))
             .collect();
-        self.notify("workspace/didChangeWatchedFiles", json!({ "changes": list }));
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": list }),
+        );
     }
 
     /// Whether this client has `path` open (it got a `didOpen` and no `didClose`).
@@ -712,7 +751,8 @@ impl LspManager {
     /// `path` (a manifest or source file) was created or changed on disk: tell every running
     /// server via `workspace/didChangeWatchedFiles`. Never starts a server.
     pub async fn watched_changed(&self, path: &Path, created: bool) {
-        self.watched_batch(&[(path.to_path_buf(), if created { 1 } else { 2 })]).await;
+        self.watched_batch(&[(path.to_path_buf(), if created { 1 } else { 2 })])
+            .await;
     }
 
     /// As [`LspManager::watched_changed`] for many files at once, one notification per server
@@ -781,7 +821,10 @@ impl LspManager {
             return None;
         }
         let candidates = candidates_for(path, &self.cfg);
-        let installed: Vec<&LangSpec> = candidates.iter().filter(|s| binary_on_path(&s.command)).collect();
+        let installed: Vec<&LangSpec> = candidates
+            .iter()
+            .filter(|s| binary_on_path(&s.command))
+            .collect();
         if installed.is_empty() {
             if !candidates.is_empty() {
                 self.record_missing(path, &candidates);
@@ -811,8 +854,7 @@ impl LspManager {
                     tracing::warn!(server = %spec.name, "lsp start failed: {e:#}");
                     let reason = format!("{e:#}");
                     let reason = reason.lines().next().unwrap_or("").to_string();
-                    crate::lock_unpoisoned(&self.failed)
-                        .insert(spec.name.clone(), reason);
+                    crate::lock_unpoisoned(&self.failed).insert(spec.name.clone(), reason);
                     self.notify_subs(); // the failure shows in the sidebar now
                 }
             }
@@ -1005,7 +1047,9 @@ async fn start_server(
             "window": { "workDoneProgress": true },
         }
     });
-    let init_result = client.request("initialize", init_params, INIT_TIMEOUT).await?;
+    let init_result = client
+        .request("initialize", init_params, INIT_TIMEOUT)
+        .await?;
     *inner.server_caps.lock().await = init_result
         .get("capabilities")
         .cloned()
@@ -1055,8 +1099,12 @@ fn answer_server_request(msg: &Value) -> Option<Value> {
 /// The UI is woken only when something visible changed, so a chatty report stream does not
 /// redraw for nothing.
 fn apply_progress(inner: &Inner, params: &Value) {
-    let Some(token) = params.get("token") else { return };
-    let Some(value) = params.get("value") else { return };
+    let Some(token) = params.get("token") else {
+        return;
+    };
+    let Some(value) = params.get("value") else {
+        return;
+    };
     let key = token.to_string();
     let changed = {
         let mut map = crate::lock_unpoisoned(&inner.progress);
@@ -1064,7 +1112,11 @@ fn apply_progress(inner: &Inner, params: &Value) {
             Some(kind @ ("begin" | "report")) => {
                 let before = map.get(&key).cloned();
                 // A `report` for a token we never saw `begin` for is treated as a begin.
-                let mut task = if kind == "begin" { Task::default() } else { before.clone().unwrap_or_default() };
+                let mut task = if kind == "begin" {
+                    Task::default()
+                } else {
+                    before.clone().unwrap_or_default()
+                };
                 task.update(value);
                 let changed = before.as_ref() != Some(&task);
                 map.insert(key, task);
@@ -1157,7 +1209,10 @@ mod tests {
     fn builtin_resolution() {
         let cfg = LspConfig::default();
         assert!(resolve_server(Path::new("a.rs"), &cfg).is_some());
-        assert_eq!(resolve_server(Path::new("a.rs"), &cfg).unwrap().name, "rust-analyzer");
+        assert_eq!(
+            resolve_server(Path::new("a.rs"), &cfg).unwrap().name,
+            "rust-analyzer"
+        );
         assert!(resolve_server(Path::new("b.py"), &cfg).is_some());
         assert!(resolve_server(Path::new("c.ts"), &cfg).is_some());
         assert!(resolve_server(Path::new("d.txt"), &cfg).is_none());
@@ -1169,25 +1224,45 @@ mod tests {
 
         // one null per requested configuration item, whatever type the id has
         let cfg = answer(json!({"id": "c1", "method": "workspace/configuration",
-            "params": {"items": [{"section": "a"}, {"section": "b"}, {"section": "c"}]}})).unwrap();
-        assert_eq!(cfg, json!({"jsonrpc": "2.0", "id": "c1", "result": [null, null, null]}));
-        let none = answer(json!({"id": 7, "method": "workspace/configuration", "params": {}})).unwrap();
+            "params": {"items": [{"section": "a"}, {"section": "b"}, {"section": "c"}]}}))
+        .unwrap();
+        assert_eq!(
+            cfg,
+            json!({"jsonrpc": "2.0", "id": "c1", "result": [null, null, null]})
+        );
+        let none =
+            answer(json!({"id": 7, "method": "workspace/configuration", "params": {}})).unwrap();
         assert_eq!(none["result"], json!([]));
 
-        for method in ["client/registerCapability", "window/workDoneProgress/create", "workspace/diagnostic/refresh"] {
+        for method in [
+            "client/registerCapability",
+            "window/workDoneProgress/create",
+            "workspace/diagnostic/refresh",
+        ] {
             let reply = answer(json!({"id": "ts1", "method": method, "params": {}})).unwrap();
-            assert_eq!(reply, json!({"jsonrpc": "2.0", "id": "ts1", "result": null}), "{method}");
+            assert_eq!(
+                reply,
+                json!({"jsonrpc": "2.0", "id": "ts1", "result": null}),
+                "{method}"
+            );
         }
 
         // unknown: a "method not found" error, not silence
-        let unknown = answer(json!({"id": 3, "method": "workspace/applyEdit", "params": {}})).unwrap();
+        let unknown =
+            answer(json!({"id": 3, "method": "workspace/applyEdit", "params": {}})).unwrap();
         assert_eq!(unknown["id"], 3);
         assert_eq!(unknown["error"]["code"], -32601);
 
         // notifications and responses are not requests: nothing to answer
-        assert_eq!(answer(json!({"method": "window/logMessage", "params": {}})), None);
+        assert_eq!(
+            answer(json!({"method": "window/logMessage", "params": {}})),
+            None
+        );
         assert_eq!(answer(json!({"id": 1, "result": {}})), None);
-        assert_eq!(answer(json!({"id": 1, "error": {"code": 1, "message": "x"}})), None);
+        assert_eq!(
+            answer(json!({"id": 1, "error": {"code": 1, "message": "x"}})),
+            None
+        );
     }
 
     #[test]
@@ -1224,7 +1299,10 @@ mod tests {
         mgr.file_changed(&f).await;
         assert!(mgr.status().await.is_empty(), "nothing may start");
         // The hint must wake the UI immediately, not wait for the poll tick.
-        assert!(ui.try_recv().is_ok(), "missing-binary hint must notify subscribers");
+        assert!(
+            ui.try_recv().is_ok(),
+            "missing-binary hint must notify subscribers"
+        );
         let hints = mgr.missing_hints();
         assert_eq!(hints.len(), 1);
         assert!(hints[0].contains("zz"), "{:?}", hints[0]);
@@ -1240,10 +1318,21 @@ mod tests {
     fn save_support_follows_the_servers_sync_capability() {
         assert_eq!(save_support_of(&json!({"save": true})), Some(false));
         assert_eq!(save_support_of(&json!({"save": {}})), Some(false));
-        assert_eq!(save_support_of(&json!({"save": {"includeText": true}})), Some(true));
+        assert_eq!(
+            save_support_of(&json!({"save": {"includeText": true}})),
+            Some(true)
+        );
         assert_eq!(save_support_of(&json!({"save": false})), None);
-        assert_eq!(save_support_of(&json!({"change": 1})), None, "no save option, none asked");
-        assert_eq!(save_support_of(&json!(1)), None, "the bare number form carries no save option");
+        assert_eq!(
+            save_support_of(&json!({"change": 1})),
+            None,
+            "no save option, none asked"
+        );
+        assert_eq!(
+            save_support_of(&json!(1)),
+            None,
+            "the bare number form carries no save option"
+        );
     }
 
     #[test]
@@ -1252,7 +1341,11 @@ mod tests {
         t.update(&json!({"kind": "begin", "title": "cargo check", "percentage": 0}));
         assert_eq!(t.label(), "cargo check 0%");
         t.update(&json!({"kind": "report", "message": "3/10", "percentage": 30}));
-        assert_eq!(t.label(), "cargo check 3/10 30%", "a report without a title keeps it");
+        assert_eq!(
+            t.label(),
+            "cargo check 3/10 30%",
+            "a report without a title keeps it"
+        );
         let mut bare = Task::default();
         bare.update(&json!({"kind": "begin", "title": "Indexing"}));
         assert_eq!(bare.label(), "Indexing");
@@ -1314,7 +1407,11 @@ mod tests {
         apply_progress(&inner, &note("begin", json!({"title": "check"})));
         assert_eq!(woken(&mut rx), 1);
         apply_progress(&inner, &note("report", json!({})));
-        assert_eq!(woken(&mut rx), 0, "a report that changes nothing does not redraw");
+        assert_eq!(
+            woken(&mut rx),
+            0,
+            "a report that changes nothing does not redraw"
+        );
         apply_progress(&inner, &note("report", json!({"percentage": 5})));
         assert_eq!(woken(&mut rx), 1);
         apply_progress(&inner, &note("end", json!({})));
@@ -1326,7 +1423,12 @@ mod tests {
     #[tokio::test]
     async fn the_diagnostic_totals_never_read_zero_because_a_lock_is_busy() {
         let inner = test_inner();
-        let d = |sev: u64, m: &str| Diag { line: 1, col: 1, severity: sev, message: m.into() };
+        let d = |sev: u64, m: &str| Diag {
+            line: 1,
+            col: 1,
+            severity: sev,
+            message: m.into(),
+        };
         store_diags(&inner, "file:///a.rs", vec![d(1, "x"), d(2, "y")]).await;
         store_diags(&inner, "file:///b.rs", vec![d(1, "z")]).await;
         let counts = || crate::lock_unpoisoned(&inner.diags_by_sev).clone();
@@ -1337,7 +1439,11 @@ mod tests {
         assert_eq!(counts().get(&1), Some(&2));
         drop(_held);
         store_diags(&inner, "file:///a.rs", vec![]).await;
-        assert_eq!(counts().get(&1), Some(&1), "a cleared file drops out of the totals");
+        assert_eq!(
+            counts().get(&1),
+            Some(&1),
+            "a cleared file drops out of the totals"
+        );
         assert_eq!(counts().get(&2), None, "its warning goes with it");
     }
 
@@ -1432,7 +1538,10 @@ while True:
         for _ in 0..50 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             let st = mgr.status().await;
-            if st.iter().any(|(_, alive, errors, _warnings)| *alive && *errors == 1) {
+            if st
+                .iter()
+                .any(|(_, alive, errors, _warnings)| *alive && *errors == 1)
+            {
                 return; // success
             }
         }

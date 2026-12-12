@@ -1,0 +1,31 @@
+artifacts:
+
+  - id: DD-001
+    type: design-decision
+    title: Fetching and diagnosing run as two separately confined processes
+    status: draft
+    description: >
+      The worker splits into a fetcher (GitHub only) and a diagnoser (re exec, model
+      endpoint only), each under its own zwinger profile, handing over through the
+      scrubbed workspace.
+    fields:
+      decision: Two processes, two profiles, one-way handover through the scrubbed workspace.
+      rationale: >
+        GitHub serves job logs from a storage host other than api.github.com, so a single
+        profile would need three hosts and would give the process that holds model output a
+        route to GitHub. Split, the process that reads attacker-steered completions can reach
+        only the model endpoint, and the process that holds the GitHub token never sees
+        model output. The scrubber runs in the fetcher, so the diagnoser never holds raw logs.
+      alternatives: >
+        One profile with three hosts (simpler, but a prompt-injected diagnoser could use the
+        GitHub token's route); fetching outside zwinger (removes confinement from the process
+        holding the token).
+    links:
+      - type: satisfies
+        target: REQ-CONF-001
+      - type: satisfies
+        target: REQ-WORKER-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z

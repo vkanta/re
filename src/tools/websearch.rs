@@ -302,9 +302,18 @@ pub(super) fn split_http_url(url: &str) -> Result<(String, u16), String> {
     }
     let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
         let (h, after) = v6.split_once(']').ok_or("invalid IPv6 host")?;
-        (h.to_string(), after.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(default_port))
+        (
+            h.to_string(),
+            after
+                .strip_prefix(':')
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(default_port),
+        )
     } else if let Some((h, p)) = authority.rsplit_once(':') {
-        (h.to_string(), p.parse().map_err(|_| "invalid port".to_string())?)
+        (
+            h.to_string(),
+            p.parse().map_err(|_| "invalid port".to_string())?,
+        )
     } else {
         (authority.to_string(), default_port)
     };
@@ -317,16 +326,25 @@ pub(super) fn is_public_ip(ip: &std::net::IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let o = v.octets();
-            !(v.is_loopback() || v.is_private() || v.is_link_local() || v.is_unspecified()
-                || v.is_broadcast() || v.is_multicast() || (o[0] == 100 && (64..128).contains(&o[1])) || o[0] == 0)
+            !(v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_broadcast()
+                || v.is_multicast()
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                || o[0] == 0)
         }
         IpAddr::V6(v) => {
             if let Some(m) = v.to_ipv4_mapped() {
                 return is_public_ip(&IpAddr::V4(m));
             }
             let seg0 = v.segments()[0];
-            !(v.is_loopback() || v.is_unspecified() || v.is_multicast()
-                || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80)
+            !(v.is_loopback()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80)
         }
     }
 }
@@ -347,16 +365,27 @@ pub(super) fn html_to_text(html: &str) -> String {
         if b[i] == b'<' {
             let rest = &lower[i..];
             let skip_to = ["script", "style", "noscript", "svg"].iter().find_map(|t| {
-                rest.strip_prefix('<').filter(|r| r.starts_with(t)).and_then(|_| rest.find(&format!("</{t}")))
+                rest.strip_prefix('<')
+                    .filter(|r| r.starts_with(t))
+                    .and_then(|_| rest.find(&format!("</{t}")))
             });
             if let Some(e) = skip_to {
                 i += e;
             }
-            let Some(close) = html[i..].find('>') else { break };
+            let Some(close) = html[i..].find('>') else {
+                break;
+            };
             let tag = &lower[i + 1..i + close];
-            if ["p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "/p", "/div", "/li", "/tr", "/h1", "/h2", "/h3", "section", "article"]
-                .iter().any(|t| tag.split([' ', '/']).find(|x| !x.is_empty()).is_some_and(|n| *t == n || *t == tag.trim_end_matches('/')))
-            {
+            if [
+                "p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "/p", "/div",
+                "/li", "/tr", "/h1", "/h2", "/h3", "section", "article",
+            ]
+            .iter()
+            .any(|t| {
+                tag.split([' ', '/'])
+                    .find(|x| !x.is_empty())
+                    .is_some_and(|n| *t == n || *t == tag.trim_end_matches('/'))
+            }) {
                 out.push('\n');
             }
             i += close + 1;
@@ -483,13 +512,36 @@ mod tests {
 
     #[test]
     fn url_split_and_public_ip_rules() {
-        assert_eq!(split_http_url("https://example.com/a?b").unwrap(), ("example.com".into(), 443));
-        assert_eq!(split_http_url("http://h:8080/x").unwrap(), ("h".into(), 8080));
-        assert_eq!(split_http_url("http://[::1]:9/x").unwrap(), ("::1".into(), 9));
+        assert_eq!(
+            split_http_url("https://example.com/a?b").unwrap(),
+            ("example.com".into(), 443)
+        );
+        assert_eq!(
+            split_http_url("http://h:8080/x").unwrap(),
+            ("h".into(), 8080)
+        );
+        assert_eq!(
+            split_http_url("http://[::1]:9/x").unwrap(),
+            ("::1".into(), 9)
+        );
         assert!(split_http_url("file:///etc/passwd").is_err());
         assert!(split_http_url("http://user@host/").is_err());
-        for bad in ["127.0.0.1", "10.1.2.3", "192.168.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1"] {
-            assert!(!is_public_ip(&bad.parse().unwrap()), "{bad} must be refused");
+        for bad in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(
+                !is_public_ip(&bad.parse().unwrap()),
+                "{bad} must be refused"
+            );
         }
         for ok in ["93.184.216.34", "8.8.8.8", "2606:4700::1111"] {
             assert!(is_public_ip(&ok.parse().unwrap()), "{ok} is public");

@@ -12,7 +12,12 @@ pub fn block_start(heights: &[usize], i: usize) -> usize {
 /// `is_user[i]` marks user-prompt blocks. Previous = the last prompt starting above `cur`;
 /// next = the first one starting below it. `None` when there is no such prompt (for "next"
 /// the caller treats that as "go to the bottom").
-pub fn prompt_jump(heights: &[usize], is_user: &[bool], cur: usize, forward: bool) -> Option<usize> {
+pub fn prompt_jump(
+    heights: &[usize],
+    is_user: &[bool],
+    cur: usize,
+    forward: bool,
+) -> Option<usize> {
     let mut starts = (0..heights.len().min(is_user.len()))
         .filter(|&i| is_user[i])
         .map(|i| block_start(heights, i));
@@ -33,7 +38,11 @@ mod tests {
         assert_eq!(block_start(&h, 0), 0);
         assert_eq!(block_start(&h, 1), 4);
         assert_eq!(block_start(&h, 2), 6);
-        assert_eq!(block_start(&h, 9), 11, "past the end clamps the separator count");
+        assert_eq!(
+            block_start(&h, 9),
+            11,
+            "past the end clamps the separator count"
+        );
     }
 
     #[test]
@@ -42,10 +51,18 @@ mod tests {
         let h = [2, 5, 1, 3];
         let u = [true, false, true, false];
         assert_eq!(prompt_jump(&h, &u, 12, false), Some(9));
-        assert_eq!(prompt_jump(&h, &u, 9, false), Some(0), "strictly above the current row");
+        assert_eq!(
+            prompt_jump(&h, &u, 9, false),
+            Some(0),
+            "strictly above the current row"
+        );
         assert_eq!(prompt_jump(&h, &u, 0, false), None);
         assert_eq!(prompt_jump(&h, &u, 0, true), Some(9));
-        assert_eq!(prompt_jump(&h, &u, 9, true), None, "no later prompt → caller goes to bottom");
+        assert_eq!(
+            prompt_jump(&h, &u, 9, true),
+            None,
+            "no later prompt → caller goes to bottom"
+        );
     }
 
     #[test]

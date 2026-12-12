@@ -1,0 +1,12 @@
+project:
+  name: re
+  version: "0.1.0"
+  schemas:
+    - common
+    - stpa
+    - stpa-sec
+    - dev
+
+sources:
+  - path: artifacts
+    format: generic-yaml

@@ -1,0 +1,18 @@
+name: varve
+description: Install varve (cosign-verified) and the layer pinned by varve.toml into a job-local root under RUNNER_TEMP. Tools are then called as `varve run <tool>`.
+runs:
+  using: composite
+  steps:
+    - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+    # Job-local, never ~/.varve: on a persistent runner another repository's
+    # newer layer leaves an anti-rollback mark that refuses this pin.
+    - name: Install varve and the pinned layer
+      shell: bash
+      env:
+        VARVE_VERSION: v0.47.0
+      run: |
+        export VARVE_ROOT="$RUNNER_TEMP/varve"
+        export VARVE_INSTALL_DIR="$RUNNER_TEMP/varve/bin"
+        echo "VARVE_ROOT=$VARVE_ROOT" >> "$GITHUB_ENV"
+        echo "VARVE_INSTALL_DIR=$VARVE_INSTALL_DIR" >> "$GITHUB_ENV"
+        bash "$GITHUB_WORKSPACE/scripts/install-varve.sh"

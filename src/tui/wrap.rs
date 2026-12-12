@@ -130,7 +130,10 @@ mod tests {
 
     #[test]
     fn breaks_after_the_last_space_that_fits() {
-        assert_eq!(texts("hello wonderful world", 12), ["hello ", "wonderful ", "world"]);
+        assert_eq!(
+            texts("hello wonderful world", 12),
+            ["hello ", "wonderful ", "world"]
+        );
         // never splits a word that could move to the next row
         assert_eq!(texts("aa bbbb cc", 6), ["aa ", "bbbb ", "cc"]);
     }
@@ -174,8 +177,15 @@ mod tests {
             for r in &rows {
                 let chars: Vec<char> = line.chars().collect();
                 // content (ignoring one hanging trailing space) fits the width
-                let body = if r.end > r.start && chars[r.end - 1] == ' ' { r.end - 1 } else { r.end };
-                assert!(cells_between(&chars, r.start, body) <= w.max(1) || body - r.start == 1, "w={w} {r:?}");
+                let body = if r.end > r.start && chars[r.end - 1] == ' ' {
+                    r.end - 1
+                } else {
+                    r.end
+                };
+                assert!(
+                    cells_between(&chars, r.start, body) <= w.max(1) || body - r.start == 1,
+                    "w={w} {r:?}"
+                );
             }
         }
     }
@@ -209,7 +219,8 @@ mod tests {
     fn layout_flattens_lines_in_order() {
         let lines = vec!["aaa bbb".to_string(), String::new(), "cc".to_string()];
         let l = layout(&lines, 4);
-        let shape: Vec<(usize, usize, usize)> = l.iter().map(|(i, r)| (*i, r.start, r.end)).collect();
+        let shape: Vec<(usize, usize, usize)> =
+            l.iter().map(|(i, r)| (*i, r.start, r.end)).collect();
         assert_eq!(shape, [(0, 0, 4), (0, 4, 7), (1, 0, 0), (2, 0, 2)]);
     }
 }

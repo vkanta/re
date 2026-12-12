@@ -25,7 +25,9 @@ pub fn replay_history(history: &[Value]) -> Vec<Block> {
             Some("assistant") => {
                 if let Some(r) = m.get("reasoning_content").and_then(Value::as_str) {
                     if !r.is_empty() {
-                        out.push(Block::Thinking { text: r.to_string() });
+                        out.push(Block::Thinking {
+                            text: r.to_string(),
+                        });
                     }
                 }
                 match m.get("content") {
@@ -56,7 +58,10 @@ pub fn replay_history(history: &[Value]) -> Vec<Block> {
                         });
                         pending.push((
                             out.len() - 1,
-                            c.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                            c.get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
                         ));
                     }
                 }
@@ -66,7 +71,13 @@ pub fn replay_history(history: &[Value]) -> Vec<Block> {
                 if let Some(pos) = pending.iter().position(|(_, pid)| pid == id) {
                     let (bi, _) = pending.remove(pos);
                     let content = m.get("content").and_then(Value::as_str).unwrap_or("");
-                    if let Some(Block::Tool { status, summary, output, .. }) = out.get_mut(bi) {
+                    if let Some(Block::Tool {
+                        status,
+                        summary,
+                        output,
+                        ..
+                    }) = out.get_mut(bi)
+                    {
                         *output = crate::agent::cap_output(content);
                         *status = if content.starts_with("error:") {
                             ToolStatus::Failed
@@ -83,7 +94,10 @@ pub fn replay_history(history: &[Value]) -> Vec<Block> {
     // Defensive: a consistent history never leaves calls without results, but mark them
     // interrupted rather than "running" forever if one does.
     for (bi, _) in pending {
-        if let Some(Block::Tool { status, summary, .. }) = out.get_mut(bi) {
+        if let Some(Block::Tool {
+            status, summary, ..
+        }) = out.get_mut(bi)
+        {
             *status = ToolStatus::Failed;
             *summary = "interrupted".into();
         }
@@ -96,7 +110,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-fn tool_call_msg(id: &str, name: &str, args: &str) -> Value {
+    fn tool_call_msg(id: &str, name: &str, args: &str) -> Value {
         json!({
             "role": "assistant",
             "content": null,
@@ -123,8 +137,14 @@ fn tool_call_msg(id: &str, name: &str, args: &str) -> Value {
     fn replay_hides_attached_file_bodies_and_lists_their_paths() {
         let content = "explain @a.rs\n\n<attached_files>\n<file path=\"a.rs\">\nfn a() {}\n</file>\n</attached_files>";
         let blocks = replay_history(&[json!({ "role": "user", "content": content })]);
-        assert!(matches!(&blocks[0], Block::User(t) if t == "explain @a.rs"), "{blocks:?}");
-        assert!(matches!(&blocks[1], Block::Footer(t) if t == "attached a.rs"), "{blocks:?}");
+        assert!(
+            matches!(&blocks[0], Block::User(t) if t == "explain @a.rs"),
+            "{blocks:?}"
+        );
+        assert!(
+            matches!(&blocks[1], Block::Footer(t) if t == "attached a.rs"),
+            "{blocks:?}"
+        );
         assert_eq!(blocks.len(), 2);
     }
     #[test]
@@ -151,7 +171,12 @@ fn tool_call_msg(id: &str, name: &str, args: &str) -> Value {
         // user + tool(read) + tool(bash): the null-content assistant messages show nothing.
         assert_eq!(b.len(), 3);
         match &b[1] {
-            Block::Tool { name, status, summary, .. } => {
+            Block::Tool {
+                name,
+                status,
+                summary,
+                ..
+            } => {
                 assert_eq!(name, "read");
                 assert_eq!(*status, ToolStatus::Success);
                 assert_eq!(summary, "line one"); // first line only
@@ -159,7 +184,12 @@ fn tool_call_msg(id: &str, name: &str, args: &str) -> Value {
             other => panic!("expected tool block, got {other:?}"),
         }
         match &b[2] {
-            Block::Tool { name, status, summary, .. } => {
+            Block::Tool {
+                name,
+                status,
+                summary,
+                ..
+            } => {
                 assert_eq!(name, "bash");
                 assert_eq!(*status, ToolStatus::Failed); // error: prefix convention
                 assert_eq!(summary, "error: exit 1");
@@ -172,7 +202,9 @@ fn tool_call_msg(id: &str, name: &str, args: &str) -> Value {
         let h = vec![tool_call_msg("c1", "read", r#"{"path":"a.txt"}"#)];
         let b = replay_history(&h);
         match &b[0] {
-            Block::Tool { status, summary, .. } => {
+            Block::Tool {
+                status, summary, ..
+            } => {
                 assert_eq!(*status, ToolStatus::Failed);
                 assert_eq!(summary, "interrupted");
             }
@@ -184,5 +216,4 @@ fn tool_call_msg(id: &str, name: &str, args: &str) -> Value {
         let h = vec![json!({ "role": "system", "content": "x" })];
         assert!(replay_history(&h).is_empty());
     }
-
 }

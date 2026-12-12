@@ -93,10 +93,7 @@ impl ServerClient {
         }
     }
 
-    async fn get_json(
-        &self,
-        path: &str,
-    ) -> Result<reqwest::Response> {
+    async fn get_json(&self, path: &str) -> Result<reqwest::Response> {
         let mut req = self.http.get(format!("{}{}", self.base_url, path));
         if let Some(t) = &self.token {
             req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {t}"));
@@ -177,9 +174,11 @@ impl ServerClient {
             return Ok((override_name.to_string(), None));
         }
         // auto: loaded instance first, else the first listed model
-        let pick = models.iter().find(|m| m.loaded).cloned().or_else(|| {
-            models.first().cloned()
-        });
+        let pick = models
+            .iter()
+            .find(|m| m.loaded)
+            .cloned()
+            .or_else(|| models.first().cloned());
         match pick {
             Some(m) => {
                 let id = m.id.clone();
@@ -231,7 +230,7 @@ mod tests {
                     .first()
                     .and_then(|i| i.config.context_length),
                 via_copilot: false,
-                        chat_completions: true,
+                chat_completions: true,
             })
             .collect();
         assert_eq!(mapped.len(), 2);

@@ -1,0 +1,19 @@
+schema = "sieve.config.v1"
+
+# The re binary and its tests. Cargo follows the crate's own files; the
+# hand-listed paths are read by tests or the build without Cargo naming them.
+[class.build]
+cargo = ["Cargo.toml"]
+hand = ["tests/"]
+true_inputs = ["src/main.rs"]
+
+# HAND-MAINTAINED: files that no gated job reads. The rivet job and the
+# controls job run on every pull request, so these select nothing.
+[inert]
+files = ["rivet.yaml", "names-patterns.txt", "ci-controls.toml", "plant-guard.toml"]
+prefixes = ["artifacts/", "ci-controls/"]
+
+[workflows]
+
+[workflows.job_outputs]     # HAND-MAINTAINED: job -> the classes it reads
+ci = ["build"]

@@ -92,9 +92,51 @@ pub enum AgentEvent {
     LoginFinished(Option<String>, Result<crate::copilot::StoredAuth, String>),
     /// The model's continuation of the half-typed prompt `typed` (raw text, not yet cleaned).
     /// Stale when the input has moved on; the UI checks.
-    PromptSuggestion { typed: String, completion: String },
+    PromptSuggestion {
+        typed: String,
+        completion: String,
+    },
     /// Result of a background Copilot quota fetch (`None` = failed or no quota reported).
     Quota(Option<crate::copilot::Quota>),
+    /// Token usage of one model call (prompt, completion), as the server reported it. Sent
+    /// after every call of a turn, so a headless caller can sum the whole turn.
+    Usage {
+        prompt: u64,
+        completion: u64,
+    },
+    /// The turn was stopped before its next model call because it had used `max_steps`
+    /// (see [`Agent::set_max_steps`]). The history is rolled back as on cancel.
+    StepLimit(u32),
+    /// The turn was stopped before its next model call because its calls so far used more
+    /// than `max_tokens` prompt + completion tokens (see [`Agent::set_max_tokens`]). The
+    /// history is rolled back as on cancel.
+    TokenLimit(u64),
+    /// A tool round of the running turn is complete; the history up to it. A caller can save
+    /// it, so a turn that dies later loses no finished round.
+    Checkpoint(Vec<Value>),
+}
+
+/// What a turn returns: the history, the last call's usage, and the decode timing.
+pub type TurnResult = (Vec<Value>, Option<(u64, u64)>, Option<(u64, f64)>);
+
+/// True when the model still owes an answer: the history ends with a user message or a tool
+/// result (a turn that stopped on a failed or cancelled model call).
+pub fn unanswered(history: &[Value]) -> bool {
+    history
+        .last()
+        .and_then(|m| m["role"].as_str())
+        .is_some_and(|r| r == "user" || r == "tool")
+}
+
+/// The note that closes a turn left without an answer, so a new user message never follows a
+/// tool result (strict servers refuse that order).
+pub const UNANSWERED_NOTE: &str = "(The previous turn stopped here, before an answer.)";
+
+/// Before a new user message: close a turn that ended on a tool result with [`UNANSWERED_NOTE`].
+pub fn close_unanswered(history: &mut Vec<Value>) {
+    if history.last().and_then(|m| m["role"].as_str()) == Some("tool") {
+        history.push(json!({ "role": "assistant", "content": UNANSWERED_NOTE }));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -111,11 +153,33 @@ pub struct Agent {
     /// turns run; callers clone it out before awaiting any stream.
     llm: std::sync::Mutex<LlmClient>,
     tools: Arc<Registry>,
+    /// Model calls allowed per turn; `None` = unlimited (the interactive default).
+    max_steps: Option<u32>,
+    /// Prompt + completion tokens allowed per turn, summed over its calls; `None` = unlimited.
+    max_tokens: Option<u64>,
 }
 
 impl Agent {
     pub fn new(llm: LlmClient, tools: Arc<Registry>) -> Self {
-        Self { llm: std::sync::Mutex::new(llm), tools }
+        Self {
+            llm: std::sync::Mutex::new(llm),
+            tools,
+            max_steps: None,
+            max_tokens: None,
+        }
+    }
+
+    /// Cap the model calls per turn (headless runs). The turn ends with
+    /// [`AgentEvent::StepLimit`] instead of making call `max + 1`.
+    pub fn set_max_steps(&mut self, max: Option<u32>) {
+        self.max_steps = max;
+    }
+
+    /// Cap the tokens per turn (headless runs). Checked before each model call, in the
+    /// turn itself, so no call is sent once the budget is spent; the turn ends with
+    /// [`AgentEvent::TokenLimit`].
+    pub fn set_max_tokens(&mut self, max: Option<u64>) {
+        self.max_tokens = max;
     }
 
     /// Replace the client in place (e.g. after re-resolving the Copilot connection).
@@ -134,19 +198,63 @@ impl Agent {
         cfg: &TurnConfig,
         tx: UnboundedSender<AgentEvent>,
         cancel: Arc<AtomicBool>,
-    ) -> Result<(Vec<Value>, Option<(u64, u64)>, Option<(u64, f64)>)> {
-        let start_len = history.len();
+    ) -> Result<TurnResult> {
+        close_unanswered(&mut history);
         history.push(json!({ "role": "user", "content": user_input }));
+        let keep = history.len();
+        self.drive(history, keep, cfg, tx, cancel).await
+    }
 
+    /// Resume a turn that stopped before the model answered (see [`unanswered`]): the model is
+    /// asked again with the history as it is, and no new user message.
+    pub async fn continue_turn(
+        &self,
+        history: Vec<Value>,
+        cfg: &TurnConfig,
+        tx: UnboundedSender<AgentEvent>,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<TurnResult> {
+        if !unanswered(&history) {
+            anyhow::bail!("nothing to continue: the last turn ended with an answer");
+        }
+        let keep = history.len();
+        self.drive(history, keep, cfg, tx, cancel).await
+    }
+
+    /// The agentic loop of one turn. A cancel or a budget stop rolls the history back to its
+    /// first `keep` messages. A failed model call keeps it as it is: every tool round before
+    /// it is complete, so the turn can be continued. After each tool round the history goes
+    /// out as [`AgentEvent::Checkpoint`].
+    async fn drive(
+        &self,
+        mut history: Vec<Value>,
+        keep: usize,
+        cfg: &TurnConfig,
+        tx: UnboundedSender<AgentEvent>,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<TurnResult> {
         let mut last_usage: Option<(u64, u64)> = None;
         // Decode-throughput accounting for the whole turn (all model calls summed):
         // tokens generated and seconds actually spent streaming them.
         let mut gen_tokens: u64 = 0;
         let mut decode_ns: u128 = 0;
+        let mut steps: u32 = 0;
+        let mut used: u64 = 0;
 
         loop {
             if cancel.load(Ordering::Relaxed) {
-                self.abort(&mut history, start_len);
+                // Between steps every tool round is complete; they stay.
+                return Ok((history, last_usage, None));
+            }
+            steps += 1;
+            if let Some(max) = self.max_steps.filter(|m| steps > *m) {
+                self.abort(&mut history, keep);
+                let _ = tx.send(AgentEvent::StepLimit(max));
+                return Ok((history, last_usage, None));
+            }
+            if let Some(max) = self.max_tokens.filter(|m| used > *m) {
+                self.abort(&mut history, keep);
+                let _ = tx.send(AgentEvent::TokenLimit(max));
                 return Ok((history, last_usage, None));
             }
 
@@ -159,22 +267,31 @@ impl Agent {
             // Live context metering: every model call (including tool rounds inside one
             // user turn) refreshes the UI's prompt-size estimate. Without this the bar
             // only counted streamed deltas and badly under-reported agentic turns.
-            let _ = tx.send(AgentEvent::ContextEstimate(estimate_history_tokens(&request_messages)));
+            let _ = tx.send(AgentEvent::ContextEstimate(estimate_history_tokens(
+                &request_messages,
+            )));
 
             let llm = crate::lock_unpoisoned(&self.llm).clone();
-            let mut src = match llm
-                .chat_stream(
+            // The wait for the response head is cancellable too: a local server can spend
+            // minutes in prefill before it sends a byte.
+            let opened = until_cancelled(
+                llm.chat_stream(
                     &cfg.model,
                     &request_messages,
                     &tools_spec,
                     &cfg.params,
                     cfg.reasoning_effort,
-                )
-                .await
-            {
-                Ok(src) => src,
-                Err(e) => {
-                    self.abort(&mut history, start_len);
+                ),
+                &cancel,
+            );
+            let mut src = match opened.await {
+                None => {
+                    let _ = tx.send(AgentEvent::Note(NoteKind::Info, "cancelled".into()));
+                    return Ok((history, last_usage, None));
+                }
+                Some(Ok(src)) => src,
+                Some(Err(e)) => {
+                    // Every tool round so far is complete: keep it, so the turn can go on.
                     let _ = tx.send(AgentEvent::Note(NoteKind::Error, format!("{e:#}")));
                     return Ok((history, last_usage, None));
                 }
@@ -221,7 +338,7 @@ impl Agent {
             }
 
             if let Some(err) = stream_err {
-                self.abort(&mut history, start_len);
+                // The partial answer is dropped; the complete tool rounds before it stay.
                 // os error 110/104: the TCP link died silently (VPN drop, sleep, Wi-Fi switch)
                 // and only the OS noticed. Say so — it is not a server or model failure.
                 let hint = if err.contains("os error 110") || err.contains("os error 104") {
@@ -248,12 +365,17 @@ impl Agent {
             }
 
             last_usage = turn.usage.or(last_usage);
+            if let Some((prompt, completion)) = turn.usage {
+                used += prompt + completion;
+                let _ = tx.send(AgentEvent::Usage { prompt, completion });
+            }
 
             // ---- branch: tools or final text ----------------------------------
             if turn.wants_tools() {
                 // Record the assistant message with its tool calls; reasoning is attached
                 // and carried forward for the next step (DeepSeek requires it back). Only
                 // named calls are echoed — placeholder parts would break strict servers.
+                let round_start = history.len();
                 history.push(assistant_msg_with_calls(&turn));
 
                 let calls_owned: Vec<(String, String, String)> = turn
@@ -272,7 +394,11 @@ impl Agent {
                     });
 
                     let outcome = match serde_json::from_str::<Value>(call_args) {
-                        Ok(args) => self.tools.run_with_cancel(call_name, &args, cancel.clone()).await,
+                        Ok(args) => {
+                            self.tools
+                                .run_with_cancel(call_name, &args, cancel.clone())
+                                .await
+                        }
                         Err(e) => crate::tools::ToolOutcome {
                             ok: false,
                             output: format!("error: tool arguments are not valid JSON ({e})"),
@@ -301,36 +427,41 @@ impl Agent {
                 }
 
                 if cancel.load(Ordering::Relaxed) {
-                    // Roll back to just after the user message: an assistant tool-call
-                    // message without all of its tool responses would be rejected on
-                    // the next request.
-                    self.abort(&mut history, start_len);
+                    // Drop this round only: an assistant tool-call message without all of
+                    // its tool responses would be rejected on the next request. The rounds
+                    // before it are complete and stay.
+                    history.truncate(round_start);
                     let _ = tx.send(AgentEvent::Note(NoteKind::Info, "cancelled".into()));
                     return Ok((history, last_usage, None));
                 }
+                let _ = tx.send(AgentEvent::Checkpoint(history.clone()));
                 continue; // next step: model sees the tool results
             }
 
             // ---- final text ----------------------------------------------------
             history.push(assistant_msg(&turn));
-            let timing = (decode_ns > 0 && gen_tokens > 0)
-                .then(|| (gen_tokens, decode_ns as f64 / 1e9));
+            let timing =
+                (decode_ns > 0 && gen_tokens > 0).then(|| (gen_tokens, decode_ns as f64 / 1e9));
             return Ok((history, last_usage, timing));
         }
     }
 
-    /// Roll the conversation back to before this turn (or keep just the user message),
-    /// so a failed/cancelled turn leaves no dangling tool calls for the server to reject.
-    fn abort(&self, history: &mut Vec<Value>, start_len: usize) {
-        // keep at most the original messages + nothing in-flight; user msg was already pushed
-        let keep = (start_len + 1).min(history.len());
+    /// Roll the conversation back to its first `keep` messages (the history before the turn,
+    /// with the user message if the turn added one), so a stopped turn leaves no dangling
+    /// tool calls.
+    fn abort(&self, history: &mut Vec<Value>, keep: usize) {
         history.truncate(keep);
     }
 
     /// Ask the model how the half-typed prompt `typed` continues, given the tail of `history`.
     /// Returns the raw model text (the caller cleans it). Cheap by construction: a short context,
     /// no tools, no thinking, `SUGGEST_MAX_TOKENS` tokens. Cancel by aborting the task.
-    pub async fn complete_prompt(&self, model: &str, history: &[Value], typed: &str) -> Result<String> {
+    pub async fn complete_prompt(
+        &self,
+        model: &str,
+        history: &[Value],
+        typed: &str,
+    ) -> Result<String> {
         let tail = &history[history.len().saturating_sub(SUGGEST_CONTEXT_MESSAGES)..];
         let context: Vec<Value> = tail
             .iter()
@@ -349,7 +480,12 @@ impl Agent {
             json!({ "role": "system", "content": SUGGEST_PROMPT }),
             json!({ "role": "user", "content": user }),
         ];
-        let params = SamplingParams { temperature: 0.2, top_p: 1.0, top_k: None, max_tokens: Some(SUGGEST_MAX_TOKENS) };
+        let params = SamplingParams {
+            temperature: 0.2,
+            top_p: 1.0,
+            top_k: None,
+            max_tokens: Some(SUGGEST_MAX_TOKENS),
+        };
         let cancel = AtomicBool::new(false);
         let llm = self.llm.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut src = llm
@@ -383,7 +519,9 @@ impl Agent {
 
         let cancel = Arc::new(AtomicBool::new(false)); // compaction is short; not cancellable via Esc
         let llm = crate::lock_unpoisoned(&self.llm).clone();
-        let mut src = llm.chat_stream(&cfg.model, &request_messages, &[], &cfg.params, None).await?;
+        let mut src = llm
+            .chat_stream(&cfg.model, &request_messages, &[], &cfg.params, None)
+            .await?;
         let mut turn = AssistantTurn::default();
         loop {
             match src.next_event(&cancel).await {
@@ -449,17 +587,27 @@ pub fn render_history_for_summary(history: &[Value]) -> String {
     for m in history {
         match role_of(m) {
             Some("user") | Some("assistant") => {
-                let label = if role_of(m) == Some("user") { "USER" } else { "ASSISTANT" };
+                let label = if role_of(m) == Some("user") {
+                    "USER"
+                } else {
+                    "ASSISTANT"
+                };
                 let content = m.get("content").and_then(Value::as_str).unwrap_or("");
                 out.push_str(&format!("{label}: {content}\n"));
                 if let Some(calls) = m.get("tool_calls").and_then(Value::as_array) {
                     for c in calls {
-                        let name = c.pointer("/function/name").and_then(Value::as_str).unwrap_or("?");
+                        let name = c
+                            .pointer("/function/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
                         let args = c
                             .pointer("/function/arguments")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        out.push_str(&format!("  [tool call] {name} {}\n", truncate_chars(args, 200)));
+                        out.push_str(&format!(
+                            "  [tool call] {name} {}\n",
+                            truncate_chars(args, 200)
+                        ));
                     }
                 }
             }
@@ -530,11 +678,13 @@ fn assistant_msg_with_calls(turn: &AssistantTurn) -> Value {
     let calls_json: Vec<Value> = turn
         .real_tool_calls()
         .iter()
-        .map(|t| json!({
-            "id": t.id,
-            "type": "function",
-            "function": { "name": t.name, "arguments": t.arguments }
-        }))
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "type": "function",
+                "function": { "name": t.name, "arguments": t.arguments }
+            })
+        })
         .collect();
     let mut msg = assistant_msg(turn);
     msg["tool_calls"] = Value::Array(calls_json);
@@ -542,6 +692,25 @@ fn assistant_msg_with_calls(turn: &AssistantTurn) -> Value {
 }
 
 /// Most of a tool's output the UI keeps for display (the model still sees all of it).
+/// `fut`'s output, or `None` once `cancel` is set; the flag is checked every
+/// [`crate::openai::CANCEL_POLL`].
+async fn until_cancelled<T>(
+    fut: impl std::future::Future<Output = T>,
+    cancel: &AtomicBool,
+) -> Option<T> {
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            v = &mut fut => return Some(v),
+            () = tokio::time::sleep(crate::openai::CANCEL_POLL) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 const OUTPUT_KEEP_CHARS: usize = 8_000;
 
 /// Marker appended when [`cap_output`] actually cut something, so the UI never shows a
@@ -590,7 +759,9 @@ mod tests {
         let h = vec![user("a"), user("b")];
         assert_eq!(compaction_split(&h, COMPACT_KEEP_TAIL), None);
         // keep_tail + 2 messages is still "everything fits"
-        let h: Vec<Value> = (0..COMPACT_KEEP_TAIL + 2).map(|i| user(&i.to_string())).collect();
+        let h: Vec<Value> = (0..COMPACT_KEEP_TAIL + 2)
+            .map(|i| user(&i.to_string()))
+            .collect();
         assert_eq!(compaction_split(&h, COMPACT_KEEP_TAIL), None);
     }
 
@@ -631,7 +802,8 @@ mod tests {
             h2.push(tool_result(&format!("c{i}")));
         }
         // n=19, keep_tail=6 → naive start=13. Backward: 13(tool),12(assist),...,3(user "c").
-        let split = compaction_split(&h2, COMPACT_KEEP_TAIL).expect("split found via backward scan");
+        let split =
+            compaction_split(&h2, COMPACT_KEEP_TAIL).expect("split found via backward scan");
         assert_eq!(role_of(&h2[split]), Some("user"));
         assert!(split >= 2);
     }
@@ -668,7 +840,7 @@ mod tests {
         let long = user(&"x".repeat(2000));
         let text = render_history_for_summary(&[long]);
         assert!(text.len() < 3000); // content itself is not truncated for user messages,
-                                    // but tool results are — sanity-check the cap path below.
+        // but tool results are — sanity-check the cap path below.
     }
 
     #[test]

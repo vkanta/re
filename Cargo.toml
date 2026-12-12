@@ -1,10 +1,10 @@
 [package]
 name = "re"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 authors = ["Vasileios Kantartzis <vkanta@yahoo.com>"]
 license = "Apache-2.0"
-rust-version = "1.85"   # edition 2024; older toolchains get a clear error, not a cryptic one
+rust-version = "1.89"   # rivet-yaml (the fleet YAML 1.2 parser) needs 1.89; older toolchains get a clear error
 
 [dependencies]
 anyhow = "1.0.105"
@@ -24,11 +24,23 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 similar = "3.2.1"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "process"] }
+tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "process", "signal", "net", "io-std", "io-util"] }
 toml = "1.2.3"
+# YAML 1.2, the fleet-wide parser: rivet's own, from git at the fleet's pinned rev (as sieve).
+rivet-yaml = { git = "https://github.com/pulseengine/rivet", rev = "5072986f55c3457b27c7f8a4afd79a952fb0ab58" } # tag v0.43.0
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "fmt", "env-filter", "std"] }
 
 [lib]
 name = "re"
 path = "src/lib.rs"
+
+# rust-version 1.89 (for rivet-yaml) makes clippy suggest let-chains for 34 nested `if let`
+# sites in upstream code. Rewriting them is churn against upstream, so the lint stays off.
+[target.'cfg(unix)'.dependencies]
+# killpg for a worker's process group (checked, no /bin/kill), and in tests waitpid and
+# kill(pid, 0). Already in the lock file through tokio.
+libc = "0.2"
+
+[lints.clippy]
+collapsible_if = "allow"

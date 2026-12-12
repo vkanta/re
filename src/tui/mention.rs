@@ -56,7 +56,10 @@ fn trimmed(token: &str) -> &str {
 
 /// A workspace-relative path that stays inside the workspace lexically (no `..`, no root).
 fn is_relative_inside(p: &str) -> bool {
-    !p.is_empty() && Path::new(p).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    !p.is_empty()
+        && Path::new(p)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
 /// Resolve a token to `(display path, absolute path)` when it names an existing file inside
@@ -68,7 +71,9 @@ fn resolve(root: &Path, token: &str) -> Option<(String, PathBuf)> {
             continue;
         }
         let abs = root.join(cand);
-        let Ok(real) = abs.canonicalize() else { continue };
+        let Ok(real) = abs.canonicalize() else {
+            continue;
+        };
         if real.is_file() && real.starts_with(&root_real) {
             return Some((cand.trim_start_matches("./").to_string(), real));
         }
@@ -103,12 +108,17 @@ pub fn expand(text: &str, root: &Path) -> (String, Vec<Attachment>) {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut total = 0usize;
     for tok in tokens(text) {
-        let Some((shown, abs)) = resolve(root, &tok) else { continue };
+        let Some((shown, abs)) = resolve(root, &tok) else {
+            continue;
+        };
         if seen.contains(&abs) {
             continue;
         }
         seen.push(abs.clone());
-        let skip = |why| Attachment { path: shown.clone(), status: Status::Skipped(why) };
+        let skip = |why| Attachment {
+            path: shown.clone(),
+            status: Status::Skipped(why),
+        };
         if report.len() >= MAX_FILES {
             report.push(skip("too many files"));
             continue;
@@ -141,7 +151,11 @@ pub fn expand(text: &str, root: &Path) -> (String, Vec<Attachment>) {
         body.push_str("</file>\n");
         report.push(Attachment {
             path: shown,
-            status: if longer { Status::Truncated } else { Status::Attached },
+            status: if longer {
+                Status::Truncated
+            } else {
+                Status::Attached
+            },
         });
     }
     if body.is_empty() {
@@ -153,7 +167,9 @@ pub fn expand(text: &str, root: &Path) -> (String, Vec<Attachment>) {
 /// Inverse of `expand` for display: the prompt as typed plus the attached paths. Text without
 /// an attachment block comes back unchanged.
 pub fn split(content: &str) -> (&str, Vec<String>) {
-    let Some(i) = content.find(OPEN) else { return (content, vec![]) };
+    let Some(i) = content.find(OPEN) else {
+        return (content, vec![]);
+    };
     if !content.ends_with(CLOSE) {
         return (content, vec![]);
     }
@@ -207,7 +223,10 @@ mod tests {
 
     #[test]
     fn tokens_are_word_initial_at_signs_deduplicated() {
-        assert_eq!(tokens("see @a.rs and @src/b.rs, @a.rs"), ["a.rs", "src/b.rs,"]);
+        assert_eq!(
+            tokens("see @a.rs and @src/b.rs, @a.rs"),
+            ["a.rs", "src/b.rs,"]
+        );
         assert!(tokens("mail me at foo@bar.com or @ alone").is_empty());
     }
 
@@ -219,7 +238,13 @@ mod tests {
         assert!(model.starts_with("explain @src/a.rs please\n\n<attached_files>\n"));
         assert!(model.contains("<file path=\"src/a.rs\">\nfn a() {}\n</file>"));
         assert!(model.ends_with("</attached_files>"));
-        assert_eq!(rep, [Attachment { path: "src/a.rs".into(), status: Status::Attached }]);
+        assert_eq!(
+            rep,
+            [Attachment {
+                path: "src/a.rs".into(),
+                status: Status::Attached
+            }]
+        );
     }
 
     #[test]
@@ -242,7 +267,10 @@ mod tests {
         assert_eq!(r.len(), 1, "the same file is attached once: {r:?}");
         assert!(m.contains("<file path=\"a.rs\">"));
         let (m2, _) = expand("@odd.rs,", &t.0);
-        assert!(m2.contains("<file path=\"odd.rs,\">\n2"), "literal token tried first");
+        assert!(
+            m2.contains("<file path=\"odd.rs,\">\n2"),
+            "literal token tried first"
+        );
     }
 
     #[test]
@@ -265,7 +293,10 @@ mod tests {
         {
             std::os::unix::fs::symlink(&abs, t.0.join("link.txt")).unwrap();
             let (m, r) = expand("@link.txt", &t.0);
-            assert_eq!(m, "@link.txt", "a symlink pointing out of the workspace is refused");
+            assert_eq!(
+                m, "@link.txt",
+                "a symlink pointing out of the workspace is refused"
+            );
             assert!(r.is_empty());
         }
     }
@@ -300,7 +331,10 @@ mod tests {
         }
         let prompt: Vec<String> = names.iter().map(|n| format!("@{n}")).collect();
         let (_, r) = expand(&prompt.join(" "), &t.0);
-        assert_eq!(r.iter().filter(|a| a.status == Status::Attached).count(), MAX_FILES);
+        assert_eq!(
+            r.iter().filter(|a| a.status == Status::Attached).count(),
+            MAX_FILES
+        );
         assert_eq!(r[MAX_FILES].status, Status::Skipped("too many files"));
 
         let t2 = Tmp::new("budget");
@@ -331,9 +365,18 @@ mod tests {
     #[test]
     fn summary_names_every_outcome() {
         let r = vec![
-            Attachment { path: "a.rs".into(), status: Status::Attached },
-            Attachment { path: "b.rs".into(), status: Status::Truncated },
-            Attachment { path: "c.bin".into(), status: Status::Skipped("binary") },
+            Attachment {
+                path: "a.rs".into(),
+                status: Status::Attached,
+            },
+            Attachment {
+                path: "b.rs".into(),
+                status: Status::Truncated,
+            },
+            Attachment {
+                path: "c.bin".into(),
+                status: Status::Skipped("binary"),
+            },
         ];
         assert_eq!(
             summary(&r).unwrap(),

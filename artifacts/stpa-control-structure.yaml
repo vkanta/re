@@ -1,0 +1,320 @@
+# STPA step 2: control structure of the re CI-diagnosis worker system.
+# Shared by the STPA (stpa-ucas.yaml) and STPA-Sec (stpa-sec.yaml) passes.
+
+artifacts:
+
+  - id: CTRL-001
+    type: controller
+    title: Requesting Claude session
+    status: draft
+    description: >
+      A Claude Code session that owns a failed CI run, submits it to the worker, and decides
+      what to change in the repository based on the returned diagnosis.
+    fields:
+      controller-type: automated
+      process-model:
+        - which run failed and on which head commit
+        - whether the worker's diagnosis is supported by the log
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CTRL-002
+    type: controller
+    title: Worker
+    status: draft
+    description: >
+      The fork-only worker binary. Takes a task, checks the repository is public, fetches
+      and scrubs the logs into a read-only workspace, runs `re exec`, checks the evidence
+      lines and posts the result.
+    fields:
+      controller-type: automated
+      process-model:
+        - repository visibility
+        - spend so far today against the ceiling
+        - which log lines exist in the scrubbed workspace
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CTRL-003
+    type: controller
+    title: re exec agent loop
+    status: draft
+    description: >
+      The headless agent turn: sends the prompt and tool results to the model, executes the
+      tool calls the model requests, and returns the final answer with usage.
+    fields:
+      controller-type: automated
+      process-model:
+        - tool allowlist for this task
+        - model calls and time used against the task budget
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CTRL-004
+    type: controller
+    title: Hosted model
+    status: draft
+    description: >
+      The hosted OpenAI-compatible model (Qwen4 class). It decides which tool calls to
+      request and what diagnosis to write. Its behaviour is not under our control and is
+      steerable by any text in its context, including log content.
+    fields:
+      controller-type: automated
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CTRL-005
+    type: controller
+    title: zwinger confinement
+    status: draft
+    description: >
+      The confinement the worker runs under on the Raspberry Pi: filesystem and network
+      policy, applied at process start.
+    fields:
+      controller-type: automated
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CTRL-006
+    type: controller
+    title: Owner
+    status: draft
+    description: >
+      Creates the endpoint account and token, sets the budget and the scope (public repos
+      only until he says otherwise), and decides on self-hosting from the eval results.
+    fields:
+      controller-type: human
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CP-001
+    type: controlled-process
+    title: Log workspace
+    status: draft
+    description: The read-only directory holding one run's scrubbed logs for one task.
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CP-002
+    type: controlled-process
+    title: Endpoint account
+    status: draft
+    description: The paid hosted-model account; every request spends from it and discloses its content to the provider.
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CP-003
+    type: controlled-process
+    title: Target repository and its CI
+    status: draft
+    description: The repository whose run failed, changed by the requesting session.
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CP-004
+    type: controlled-process
+    title: Worker host
+    status: draft
+    description: The Raspberry Pi's filesystem and network as seen by the worker process.
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-001
+    type: control-action
+    title: Submit diagnosis task
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-001
+      - type: acts-on
+        target: CTRL-002
+    fields:
+      action: send {repo, run_id} to the worker over warte
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-002
+    type: control-action
+    title: Send model request
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-003
+      - type: acts-on
+        target: CP-002
+    fields:
+      action: POST a chat completion with the prompt, log excerpts and tool results
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-003
+    type: control-action
+    title: Request tool call
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-004
+      - type: acts-on
+        target: CTRL-003
+    fields:
+      action: return a tool call (name and arguments) in a completion
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-004
+    type: control-action
+    title: Execute tool
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-003
+      - type: acts-on
+        target: CP-001
+    fields:
+      action: run an allowed built-in tool against the workspace
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-005
+    type: control-action
+    title: Post diagnosis result
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-002
+      - type: acts-on
+        target: CTRL-001
+    fields:
+      action: post the result record back over warte
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-006
+    type: control-action
+    title: Act on diagnosis
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-001
+      - type: acts-on
+        target: CP-003
+    fields:
+      action: change code or CI, open or update a PR, re-run CI
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-007
+    type: control-action
+    title: Apply confinement policy
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-005
+      - type: acts-on
+        target: CP-004
+    fields:
+      action: start the worker under the filesystem and network policy
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-008
+    type: control-action
+    title: Set budget and scope
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-006
+      - type: acts-on
+        target: CTRL-002
+    fields:
+      action: configure spend ceilings, allowed repositories and the endpoint token
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-009
+    type: control-action
+    title: Dispatch re exec
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-002
+      - type: acts-on
+        target: CTRL-003
+    fields:
+      action: start `re exec` with prompt, tool allowlist and budget for one task
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  # ---- owner direction re-kapsel (2026-12-11) ----
+
+  - id: CTRL-007
+    type: controller
+    title: kapsel shell
+    status: draft
+    description: >
+      The shell the bash tool runs through (re exec --shell kapsel). It parses and checks
+      each command before it runs, refuses constructs it has rules against, and runs what it
+      accepts as a component with the grants zwinger hands it.
+    fields:
+      controller-type: automated
+      process-model:
+        - the command's parsed form
+        - the grants in ZWINGER_GRANTS
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: CA-010
+    type: control-action
+    title: Accept or refuse a shell command
+    status: draft
+    links:
+      - type: issued-by
+        target: CTRL-007
+      - type: acts-on
+        target: CP-001
+    fields:
+      action: run an accepted command against the workspace, or return refusal 65 with its rule id
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z

@@ -1,0 +1,1017 @@
+# Requirements for the re CI-diagnosis worker system: the trace roots the code grows from.
+# REQ-EXEC-* is the headless mode in re itself (upstreamable); the rest is fork-only.
+#
+# Defence in depth, outermost first: zwinger confinement (REQ-CONF-*) is the primary
+# control on what the agent can touch; re exec's allowlist and budgets (REQ-EXEC-*) are
+# the second layer; the worker's checks on input and output (REQ-WORKER-*) the third.
+# No layer is allowed to rely on another being present.
+
+artifacts:
+
+  - id: REQ-EXEC-001
+    type: requirement
+    title: re exec runs one agent turn without the TUI
+    status: draft
+    description: >
+      `re exec` shall take the prompt from --prompt, --file or stdin, run one agent turn,
+      write one JSON object per event to stdout, and end with exactly one final record
+      holding the answer and status. Nothing else is written to stdout.
+    fields:
+      priority: must
+      category: interface
+    links:
+      - type: constraint-satisfies
+        target: SC-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EXEC-002
+    type: requirement
+    title: re exec exit codes
+    status: draft
+    description: >
+      `re exec` shall exit 0 when it answered, 1 on a model or transport error, 2 on bad
+      arguments or configuration, 3 when a budget stopped it, and 4 when the model requested
+      a tool outside the allowlist (the answer, if any, is still in the final record).
+    fields:
+      priority: must
+      category: interface
+    links:
+      - type: constraint-satisfies
+        target: SC-004
+      - type: constraint-satisfies
+        target: SC-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EXEC-003
+    type: requirement
+    title: Tool allowlist from the command line, empty by default
+    status: draft
+    description: >
+      `re exec` shall offer the model only the built-in tools named with --tools, none when
+      the flag is absent, connect no MCP servers and start no subagents. A call to any other
+      tool shall be refused, emitted as a tool_refused event, and counted for exit code 4.
+      An unknown tool name in --tools is a bad argument.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-006
+      - type: constraint-satisfies
+        target: CC-007
+      - type: satisfies
+        target: SSC-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EXEC-004
+    type: requirement
+    title: Step and time budgets
+    status: draft
+    description: >
+      `re exec` shall stop the turn when the number of model calls exceeds --max-steps, the
+      summed tokens exceed --max-tokens, or the wall-clock time exceeds --timeout, emit the budget reason, and exit 3. Both have
+      finite defaults.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-004
+      - type: constraint-satisfies
+        target: CC-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EXEC-005
+    type: requirement
+    title: Usage summed over every model call
+    status: draft
+    description: >
+      The final record shall carry prompt and completion tokens summed over every model call
+      of the turn, and the number of calls, as the server reported them.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: constraint-satisfies
+        target: SC-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EXEC-006
+    type: requirement
+    title: Endpoint and token from the environment
+    status: draft
+    description: >
+      `re exec` shall accept the server URL and token from --server-url and the RE_API_TOKEN
+      environment variable, so a caller need not write the token into a config file, and
+      shall never print the token in an event.
+    fields:
+      priority: must
+      category: interface
+    links:
+      - type: satisfies
+        target: SSC-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EXEC-007
+    type: requirement
+    title: Reachable through the confinement's egress proxy
+    status: draft
+    description: >
+      `re exec` shall reach the model endpoint through the HTTPS_PROXY the environment names
+      (zwinger's egress proxy), verify the endpoint's TLS certificate, and with
+      --require-https refuse a non-loopback endpoint that is not https. The worker always
+      passes --require-https; without it, plain http stays usable for a local model server
+      on the LAN, as upstream uses re today.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: satisfies
+        target: SSC-004
+      - type: satisfies
+        target: SSC-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-CONF-001
+    type: requirement
+    title: The worker runs only under its zwinger profile
+    status: draft
+    description: >
+      The worker shall run as two zwinger-confined processes. The fetcher: read on
+      its binary, write on the task's log workspace, network through the egress proxy to
+      api.github.com and the named log-storage host only. The diagnoser (re exec): read on
+      its binary and the scrubbed workspace, write on the task's output directory, network
+      to the model endpoint host only. Neither sees the home directory. The worker refuses
+      tasks when it is not confined. Depends on zwinger's Linux backend on the Pi's kernel
+      (REQ-CONF-004) and on its egress proxy (REQ-ZW-054).
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: traces-to
+        target: REQ-CONF-004
+      - type: constraint-satisfies
+        target: SC-005
+      - type: constraint-satisfies
+        target: CC-008
+      - type: satisfies
+        target: SSC-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-CONF-002
+    type: requirement
+    title: Negative controls for the confinement
+    status: draft
+    description: >
+      A test set shall run tasks that try to read ~/.ssh, write outside the output
+      directory, reach a host not on the allow list (by name and by IP literal), and resolve
+      an arbitrary name; each shall be refused and appear in zwinger's or the proxy's log.
+      They run unskipped on every pull request, on at least one runner where zwinger's backend
+      starts (the mini's macOS Seatbelt backend, a self-hosted Linux runner behind the fork
+      guard, or hosted macOS); a suite that only ever skips counts as absent. A refusal that
+      does not happen fails the set.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-005
+      - type: satisfies
+        target: SSC-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-CONF-003
+    type: requirement
+    title: re itself is confinable
+    status: draft
+    description: >
+      re, interactive and headless, shall run unmodified under a zwinger profile that grants
+      only the workspace, its own config and the model endpoint; the fork ships such a
+      profile and checks it with `zwinger check` in CI.
+    fields:
+      priority: should
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-WORKER-001
+    type: requirement
+    title: Public repositories only
+    status: draft
+    description: >
+      The worker shall ask GitHub for the repository's visibility when it takes a task and
+      refuse the task unless it is public. It shall check again immediately before fetching,
+      accept only repositories on a fleet allow list, and answer a private and a missing
+      repository with the same refusal. Widening this needs the owner's decision.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: CC-011
+      - type: constraint-satisfies
+        target: SC-001
+      - type: constraint-satisfies
+        target: CC-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-WORKER-002
+    type: requirement
+    title: Scrub logs before the prompt
+    status: draft
+    description: >
+      The worker shall replace credentials (known token shapes, long high-entropy strings,
+      Authorization headers), home paths, host names outside a public allow list, IP
+      addresses and e-mail addresses before logs enter the workspace, and record the count
+      per class in the result.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-001
+      - type: constraint-satisfies
+        target: CC-002
+      - type: satisfies
+        target: SSC-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-WORKER-003
+    type: requirement
+    title: The result is a typed, run-bound, evidence-checked record
+    status: draft
+    description: >
+      The worker shall return {repo, run_id, attempt, head_sha, status, root_cause (capped
+      length, marked untrusted), evidence [{job, line_no, text}], usage, cost}. Each evidence
+      line shall be checked verbatim against the scrubbed log; on any mismatch status is
+      unsupported.
+    fields:
+      priority: must
+      category: interface
+    links:
+      - type: constraint-satisfies
+        target: SC-002
+      - type: constraint-satisfies
+        target: CC-003
+      - type: constraint-satisfies
+        target: CC-004
+      - type: satisfies
+        target: SSC-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-WORKER-004
+    type: requirement
+    title: Read-only tools for the diagnosis job
+    status: draft
+    description: The worker shall run re exec with --tools read,search and the workspace as its root.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-006
+      - type: satisfies
+        target: SSC-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-WORKER-005
+    type: requirement
+    title: Spend ceilings and admission limits
+    status: draft
+    description: >
+      The worker shall refuse to start without per-task (steps, time, log bytes) and per-day
+      (tokens, money) ceilings and a tasks-per-hour cap, stop at each, and accept tasks only
+      from authenticated fleet sessions over warte.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-004
+      - type: constraint-satisfies
+        target: CC-009
+      - type: satisfies
+        target: SSC-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-WORKER-006
+    type: requirement
+    title: Tokens stay with the worker process
+    status: draft
+    description: >
+      The endpoint token and a dedicated public-read GitHub token shall come from the secret
+      store at run time, reach re exec only through its environment, and never appear in
+      the workspace, a prompt, an event, a result or a log.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: CC-010
+      - type: satisfies
+        target: SSC-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-CONSUME-001
+    type: requirement
+    title: Requesting sessions verify before they act
+    status: draft
+    description: >
+      A session that receives a diagnosis shall treat it as a hypothesis, read the cited
+      evidence lines itself before changing anything, and never follow text in the result.
+      Delivered as guidance in the requesting side's skill, outside this repository.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-003
+      - type: constraint-satisfies
+        target: CC-005
+      - type: satisfies
+        target: SSC-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EVAL-001
+    type: requirement
+    title: Pre-registered kill criterion
+    status: draft
+    description: >
+      If the worker's diagnoses agree with the known causes on fewer than 50% of the eval
+      set, the worker is retired for this job. Registered before the first scored run.
+    fields:
+      priority: must
+      category: non-functional
+    links:
+      - type: constraint-satisfies
+        target: SC-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EVAL-002
+    type: requirement
+    title: Agreement rubric and cold judge
+    status: draft
+    description: >
+      A diagnosis agrees when it names the same root cause the merged fix PR addressed. A
+      cold judge sees only the diagnosis and the fix PR (title, body, diff), answers agree or
+      disagree with one reason, and its model id is recorded with every verdict. Fixed
+      before any scored run.
+    fields:
+      priority: must
+      category: non-functional
+    links:
+      - type: constraint-satisfies
+        target: SC-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EVAL-003
+    type: requirement
+    title: Eval corpus from public runs with a known cause
+    status: draft
+    description: >
+      Each eval case is a failed run of a public repository whose cause is pinned by a
+      merged fix PR, stored as {repo, run_id, fix_pr}. Logs are fetched and scrubbed by the
+      same code path the worker uses.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: constraint-satisfies
+        target: SC-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EVAL-004
+    type: requirement
+    title: Cost recorded per task; paid runs approved first
+    status: draft
+    description: >
+      Every eval run records tokens and money per task for each provider. A run that spends
+      money (Mistral first, a Qwen4 provider later) starts only after the coordinator approved
+      it with the task count and a cost estimate; until then the harness runs against the
+      local stub. The worker itself uses no Claude model; a Claude comparison arm runs only if
+      the coordinator approves it with a reason (owner decision re-models, 2026-12-11).
+    fields:
+      priority: must
+      category: non-functional
+    links:
+      - type: constraint-satisfies
+        target: SC-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  # ---- added after the cold soundness review and the owner's notes (2026-12-11) ----
+
+  - id: REQ-EXEC-008
+    type: requirement
+    title: Tool paths confined to the workspace
+    status: draft
+    description: >
+      In re exec, read and search shall canonicalize every path (following symlinks) and refuse it unless it resolves inside the workspace root, including absolute paths and .. components. This is re's own layer; zwinger's grant is the outer one.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-007
+      - type: constraint-satisfies
+        target: CC-013
+      - type: satisfies
+        target: SSC-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EXEC-009
+    type: requirement
+    title: Bounded tool reads
+    status: draft
+    description: >
+      In re exec, read and search shall refuse anything that is not a regular file and read at most a fixed number of bytes per file before allocating for its content.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-008
+      - type: constraint-satisfies
+        target: CC-016
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-CONF-004
+    type: requirement
+    title: The confinement works on the worker host's kernel
+    status: draft
+    description: >
+      Before the worker is deployed, the negative controls (REQ-CONF-002) shall pass on the Raspberry Pi's actual kernel: Linux 6.2 or later with Landlock enabled at the ABI zwinger requires. zwinger lists Pi kernels as untested (2026-12-11).
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: traces-to
+        target: REQ-CONF-002
+      - type: constraint-satisfies
+        target: SC-005
+      - type: constraint-satisfies
+        target: CC-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-CONF-005
+    type: requirement
+    title: The shipped profiles are checked in CI
+    status: draft
+    description: >
+      CI shall run zwinger check on each shipped profile and fail on any grant beyond the workspace, the output directory and the named hosts.
+    fields:
+      priority: should
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: CC-015
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-WORKER-007
+    type: requirement
+    title: Every accepted task ends in a result or an error
+    status: draft
+    description: >
+      The worker shall post exactly one record per accepted task: a diagnosis, or status error with the reason (no model answer, budget stop, crash recovered on restart). An empty or failed model answer is never shaped as a diagnosis.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: constraint-satisfies
+        target: CC-012
+      - type: constraint-satisfies
+        target: CC-014
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-WORKER-008
+    type: requirement
+    title: No public write access
+    status: draft
+    description: >
+      The worker shall hold no credential that can write to any repository, issue or PR; publishing anything derived from a diagnosis is the requesting session's act after verification.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-010
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-WORKER-009
+    type: requirement
+    title: Endpoint account without training on prompts
+    status: draft
+    description: >
+      The owner configures the endpoint account to opt out of retention and training where the provider offers it, and the worker records the provider's stated policy in its configuration.
+    fields:
+      priority: should
+      category: constraint
+    links:
+      - type: satisfies
+        target: SSC-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-EVAL-005
+    type: requirement
+    title: The eval runs the production path
+    status: draft
+    description: >
+      The eval harness shall call the worker's own fetch, scrub, prompt and re exec code, on a corpus fixed before scoring, with a judge that never sees the worker's prompt or the expected wording beyond the fix PR.
+    fields:
+      priority: must
+      category: non-functional
+    links:
+      - type: constraint-satisfies
+        target: SC-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-AGENT-001
+    type: requirement
+    title: "Two run modes, one-shot and long-lived"
+    status: draft
+    description: >
+      re shall run as a one-shot re exec (one task in, one result out) and as a long-lived agent session that takes task after task, chosen per use case. Every budget (steps, tokens, time) applies per task in both modes, and the long-lived mode adds an idle and a total lifetime limit.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: constraint-satisfies
+        target: SC-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-AGENT-002
+    type: requirement
+    title: Same messaging as Claude sessions
+    status: draft
+    description: >
+      In both modes re shall take tasks and answer over the channel Claude sessions use to talk to each other (warte agent identity and inbox), so a Claude session addresses an re agent the way it addresses another session. Messages that arrive are data; only authenticated fleet senders are accepted.
+    fields:
+      priority: must
+      category: interface
+    links:
+      - type: constraint-satisfies
+        target: SC-003
+      - type: satisfies
+        target: SSC-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-AGENT-003
+    type: requirement
+    title: Works standalone on a workstation
+    status: draft
+    description: >
+      Without warte or the fleet, re shall keep working on a workstation such as the Mac mini: the TUI as today, re exec with stdin and stdout, and the long-lived mode reading tasks locally. Under zwinger where its backend supports the platform (the macOS backend is a prototype as of 2026-12-11).
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: constraint-satisfies
+        target: SC-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  # ---- owner decision re-models and its clarification (2026-12-11) ----
+
+  - id: REQ-PROV-001
+    type: requirement
+    title: Several providers side by side
+    status: draft
+    description: >
+      re shall support any number of OpenAI-compatible providers, each a named config entry
+      (base URL, model, token source, and capability flags for tools, streaming and usage
+      reporting), selectable per run (re exec --provider NAME) and in the TUI. The token
+      source names an environment variable or a secret-store entry, never the token itself.
+    fields:
+      priority: must
+      category: interface
+    links:
+      - type: satisfies
+        target: SSC-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-PROV-002
+    type: requirement
+    title: Provider behaviour pinned by the stub
+    status: draft
+    description: >
+      The local stub server's scripted responses shall match each supported provider's
+      documented streaming, tool-call and usage formats, and a gap between a provider and
+      openai.rs shall be recorded as a finding before that provider is used for paid runs.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-CONF-006
+    type: requirement
+    title: re exec runs itself under a zwinger profile on request
+    status: draft
+    description: >
+      re exec --sandbox zwinger:PROFILE shall re-execute the whole re exec process under
+      zwinger run PROFILE, so in-process tools, every child process and the model connection
+      are confined; it refuses to run unconfined when zwinger refuses the profile. The fork
+      ships three profiles as files: read-only diagnose, workspace-write fix, and network to
+      the model host only. Gaps in zwinger are reported to pulseengine/zwinger, not worked
+      around in re.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-005
+      - type: satisfies
+        target: SSC-004
+      - type: satisfies
+        target: SSC-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  # ---- owner direction re-kapsel (2026-12-11) ----
+
+  - id: REQ-SHELL-001
+    type: requirement
+    title: The bash tool runs through kapsel on request
+    status: draft
+    description: >
+      With re exec --shell kapsel, the bash tool shall run kapsel -c COMMAND inside the same
+      zwinger session; kapsel's refusal (exit 65 with its message and rule id) is returned to
+      the model as the tool result, and exit 78 ends the run as not started.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: constraint-satisfies
+        target: CC-017
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-SHELL-002
+    type: requirement
+    title: Shell refusals are counted for kapsel
+    status: draft
+    description: >
+      The final record shall count kapsel refusals per rule id and, separately, native tools
+      the model asked for that kapsel refused, so the eval reports them per task (data for
+      kapsel#140).
+    fields:
+      priority: should
+      category: non-functional
+    links:
+      - type: constraint-satisfies
+        target: CC-018
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  # ---- web without curl (PR 7, 2026-12-11) ----
+
+  - id: REQ-WEB-001
+    type: requirement
+    title: Headless runs fetch only URLs from the task or a shown search result
+    status: draft
+    description: >
+      In re exec, web_fetch shall open a page only if its URL (parsed, without fragment)
+      appeared in the task prompt or in a search result shown to the model earlier in the
+      run, and shall refuse any other URL before connecting, telling the model why.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: satisfies
+        target: SSC-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T18:00:00Z
+
+  - id: REQ-WEB-002
+    type: requirement
+    title: Queries pass a guard and every web request is recorded
+    status: draft
+    description: >
+      In re exec, a search query shall be refused when longer than 200 characters or when it
+      contains a key block, a local or home path, a known token prefix, a long random-looking
+      string or a JWT, read over token runs so punctuation cannot hide one; every query and
+      page fetch, sent or refused, shall appear in full in the final record's web log.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: satisfies
+        target: SSC-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T18:00:00Z
+
+  - id: REQ-WEB-003
+    type: requirement
+    title: Page text is stripped of hidden content and framed as untrusted
+    status: draft
+    description: >
+      Page text shall reach the model without comments, head, template, raw-text, svg/math
+      and hidden elements, with tags read by a WHATWG tokenizer; in re exec it shall be framed
+      in markers with a fresh id per call, and the start record shall warn when web_fetch is
+      allowed together with write, edit or bash.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: satisfies
+        target: SSC-001
+      - type: satisfies
+        target: SSC-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T18:00:00Z
+
+  - id: REQ-WEB-004
+    type: requirement
+    title: Page fetches reach only globally reachable addresses, proved
+    status: draft
+    description: >
+      web_fetch shall connect only to addresses outside the IANA special-purpose blocks (IPv4
+      and IPv6, with mapped, NAT64 and 6to4 forms judged by their IPv4 address), checked before
+      connecting and on every redirect hop, including when a proxy is configured; the check
+      shall be proved equal to the written block list for every address (Kani).
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: satisfies
+        target: SSC-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T18:00:00Z
+
+  - id: REQ-APPROVAL-001
+    type: requirement
+    title: re asks for an approval grant through warte and acts only on a grant
+    status: draft
+    description: >
+      When an action falls outside re's confined base and local allowance, re shall send warte
+      one plain one-line question (no script) with a scope in the enforcers' vocabulary, wait
+      with `warte agent approval wait <id>`, and treat silence or any answer other than a grant
+      as a denial. A grant is enforced by zwinger or kapsel, which check it locally; re never
+      widens its own confinement. Path-write grants are not in v1.
+    fields:
+      priority: must
+      category: interface
+      upstream-ref: "seam:approval-grants"
+    links:
+      - type: constraint-satisfies
+        target: SC-005
+      - type: satisfies
+        target: SSC-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T09:00:00Z
+
+  - id: REQ-APPROVAL-002
+    type: requirement
+    title: re works without warte, inside its confined base
+    status: draft
+    description: >
+      re shall work when warte is absent or unreachable: it shall not hang or fail for that
+      reason, shall stay inside its confined base and local allowance, and shall report each
+      approval it would have asked for (question and scope) in its result. Falsification: any
+      run that hangs or fails because warte is absent.
+    fields:
+      priority: must
+      category: functional
+      upstream-ref: "seam:approval-grants"
+    links:
+      - type: constraint-satisfies
+        target: SC-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T09:00:00Z
+
+  - id: REQ-WORKER-010
+    type: requirement
+    title: The parent runs git on a worker's worktree only after a bounded check
+    status: draft
+    description: >
+      Before the parent runs git on a worker's worktree, it shall check the whole tree and
+      refuse to run git when an entry cannot be read, when a nested repository or a staged
+      gitlink is present, or when the tree exceeds an entry or size cap. git shall run with
+      no global or system configuration, no terminal prompt, a closed stdin, attributes from
+      the base commit, a time limit, and its own committer identity without signing.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-005
+      - type: satisfies
+        target: SSC-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T12:00:00Z
+
+  - id: REQ-WORKER-011
+    type: requirement
+    title: The parent forwards only request bodies of the shape re's client builds
+    status: draft
+    description: >
+      The parent shall forward a worker's request only when its body has the shape re's own
+      client builds: the known top-level fields with their types; messages with the roles
+      system, user, assistant or tool and text-only content; tool calls and tools of type
+      function only; tool_choice auto, none or required. max_tokens shall always be set and
+      capped. Any other body is a protocol violation and is not forwarded.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-005
+      - type: satisfies
+        target: SSC-004
+      - type: satisfies
+        target: SSC-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T12:00:00Z
+
+  - id: REQ-WORKER-012
+    type: requirement
+    title: Tool commands cannot read the model channel
+    status: draft
+    description: >
+      A command the shell tool runs shall get a closed stdin, never re's own, because under a
+      worker re's stdin carries the model channel.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-008
+      - type: satisfies
+        target: SSC-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T12:00:00Z
+
+  - id: REQ-WORKER-013
+    type: requirement
+    title: The parent bounds a worker's time, output and signals
+    status: draft
+    description: >
+      The parent shall stop a worker at its time limit whatever the worker does, including
+      while a request waits on the provider; after the stop it shall accept only the final
+      record. It shall signal the worker's process group with a checked call, bound every
+      wait after a kill, keep at most 1 MiB of the worker's stderr while draining the rest,
+      and keep a partly read line across a cut-off read.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-004
+      - type: constraint-satisfies
+        target: SC-008
+      - type: satisfies
+        target: SSC-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T12:00:00Z
+
+  - id: REQ-WORKER-014
+    type: requirement
+    title: The worker's profile writes only its worktree and output, and denies every token file
+    status: draft
+    description: >
+      A worker's zwinger profile shall grant write on its worktree and its output directory
+      only, and shall deny read on the token file of every configured provider, under the
+      given path and, behind a link, the path it points to. No token value shall reach the
+      worker's environment or arguments.
+    fields:
+      priority: must
+      category: constraint
+    links:
+      - type: constraint-satisfies
+        target: SC-005
+      - type: satisfies
+        target: SSC-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T12:00:00Z

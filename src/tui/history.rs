@@ -48,7 +48,10 @@ impl History {
             .map(|s| {
                 s.lines()
                     .filter_map(|l| serde_json::from_str::<String>(l).ok())
-                    .map(|text| Entry { text, persisted: true })
+                    .map(|text| Entry {
+                        text,
+                        persisted: true,
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -92,7 +95,10 @@ impl History {
         if text.trim().is_empty() || self.entries.last().is_some_and(|l| l.text == text) {
             return false;
         }
-        self.entries.push(Entry { text: text.to_string(), persisted });
+        self.entries.push(Entry {
+            text: text.to_string(),
+            persisted,
+        });
         self.revision += 1;
         if self.entries.len() > CAP {
             self.entries.remove(0);
@@ -150,7 +156,10 @@ impl History {
 
     /// Saved prompts, oldest first (cleared drafts excluded, like `search`).
     pub fn prompts(&self) -> impl Iterator<Item = &str> {
-        self.entries.iter().filter(|e| e.persisted).map(|e| e.text.as_str())
+        self.entries
+            .iter()
+            .filter(|e| e.persisted)
+            .map(|e| e.text.as_str())
     }
 
     /// Changes whenever the saved prompts do.
@@ -177,7 +186,11 @@ impl History {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
             if let Ok(line) = serde_json::to_string(text) {
                 let _ = writeln!(f, "{line}");
             }
@@ -297,12 +310,29 @@ mod tests {
 
     #[test]
     fn search_requires_every_word_newest_first_and_dedups() {
-        let mut h = mem(&["fix the parser", "add tests", "parser tests", "fix the parser"]);
+        let mut h = mem(&[
+            "fix the parser",
+            "add tests",
+            "parser tests",
+            "fix the parser",
+        ]);
         h.push("unrelated");
         assert_eq!(h.search("parser", 10), ["fix the parser", "parser tests"]);
-        assert_eq!(h.search("PARSER fix", 10), ["fix the parser"], "all words, any case");
-        assert_eq!(h.search("tests parser", 10), ["parser tests"], "order of words is free");
-        assert_eq!(h.search("", 3), ["unrelated", "fix the parser", "parser tests"], "empty = newest");
+        assert_eq!(
+            h.search("PARSER fix", 10),
+            ["fix the parser"],
+            "all words, any case"
+        );
+        assert_eq!(
+            h.search("tests parser", 10),
+            ["parser tests"],
+            "order of words is free"
+        );
+        assert_eq!(
+            h.search("", 3),
+            ["unrelated", "fix the parser", "parser tests"],
+            "empty = newest"
+        );
         assert!(h.search("nothing", 10).is_empty());
         assert_eq!(h.search("", 1).len(), 1);
     }
@@ -329,7 +359,10 @@ mod tests {
         assert_eq!(h.search("", 10), ["c", "b"]);
         let again = History::load(Some(p.clone()));
         assert_eq!(again.search("", 10), ["c", "b"], "persisted");
-        assert!(again.entries.iter().all(|e| e.text != "draft"), "drafts never reach the file");
+        assert!(
+            again.entries.iter().all(|e| e.text != "draft"),
+            "drafts never reach the file"
+        );
         let mut h2 = History::load(Some(p.clone()));
         assert_eq!(h2.prev(""), Some("c"));
         let _ = std::fs::remove_file(p);
@@ -340,7 +373,13 @@ mod tests {
         let p = tmp("corrupt");
         std::fs::write(&p, "\"ok\"\nnot json\n\"also ok\"\n").unwrap();
         let h = History::load(Some(p.clone()));
-        assert_eq!(h.entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["ok", "also ok"]);
+        assert_eq!(
+            h.entries
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>(),
+            ["ok", "also ok"]
+        );
         let _ = std::fs::remove_file(&p);
         assert!(History::load(Some(p)).entries.is_empty());
     }
@@ -348,9 +387,7 @@ mod tests {
     #[test]
     fn oversized_file_is_compacted_on_load() {
         let p = tmp("compact");
-        let body: String = (0..CAP * 2 + 5)
-            .map(|i| format!("\"p{i}\"\n"))
-            .collect();
+        let body: String = (0..CAP * 2 + 5).map(|i| format!("\"p{i}\"\n")).collect();
         std::fs::write(&p, body).unwrap();
         let h = History::load(Some(p.clone()));
         assert_eq!(h.len(), CAP);

@@ -34,19 +34,32 @@ const INDEX_TTL: Duration = Duration::from_secs(10);
 /// new command must be added here *and* handled there.
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("clear", "clear the screen (conversation stays in context)"),
+    (
+        "continue",
+        "resume a turn that stopped before the model answered",
+    ),
     ("diff", "open the next file-edit diff (ctrl+d)"),
     ("help", "keys and commands (F1)"),
     ("history", "search your past prompts (ctrl+r)"),
     ("login", "manage GitHub logins: accounts, login, logout"),
-    ("model-suggestions:off", "stop asking the model to continue your prompt"),
-    ("model-suggestions:on", "let the model continue your prompt as you type (Tab accepts)"),
+    (
+        "model-suggestions:off",
+        "stop asking the model to continue your prompt",
+    ),
+    (
+        "model-suggestions:on",
+        "let the model continue your prompt as you type (Tab accepts)",
+    ),
     ("models", "pick a model (ctrl+l)"),
     ("quit", "exit (ctrl+q)"),
     ("sessions", "resume, start or delete sessions (ctrl+o)"),
     ("settings", "server, sampling, theme (ctrl+s)"),
     ("thinking", "cycle the thinking level (ctrl+t)"),
     ("usage:off", "hide the Copilot usage bar in the title"),
-    ("usage:on", "show Copilot premium-request usage in the title"),
+    (
+        "usage:on",
+        "show Copilot premium-request usage in the title",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,12 +86,22 @@ pub struct Context {
 pub fn context(line: &str, row: usize, col: usize, explicit: bool) -> Option<Context> {
     let chars: Vec<char> = line.chars().collect();
     let end = col.min(chars.len());
-    let start = chars[..end].iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
+    let start = chars[..end]
+        .iter()
+        .rposition(|c| c.is_whitespace())
+        .map_or(0, |i| i + 1);
     if start == end {
         return None;
     }
     let token: String = chars[start..end].iter().collect();
-    let ctx = |kind, at, query: &str| Context { kind, row, start, end, at, query: query.to_string() };
+    let ctx = |kind, at, query: &str| Context {
+        kind,
+        row,
+        start,
+        end,
+        at,
+        query: query.to_string(),
+    };
     if let Some(q) = token.strip_prefix('/') {
         let leading = chars[..start].iter().all(|c| c.is_whitespace());
         if row == 0 && leading && !q.contains('/') {
@@ -139,7 +162,9 @@ pub fn build_index(root: &Path, cap: usize, budget: Duration) -> Vec<Entry> {
         if dent.depth() == 0 {
             continue;
         }
-        let Ok(rel) = dent.path().strip_prefix(root) else { continue };
+        let Ok(rel) = dent.path().strip_prefix(root) else {
+            continue;
+        };
         let mut p = rel.to_string_lossy().replace('\\', "/");
         if p.chars().any(char::is_whitespace) {
             continue;
@@ -232,7 +257,11 @@ pub struct Completer {
 
 impl Completer {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, index: Vec::new(), built: None }
+        Self {
+            root,
+            index: Vec::new(),
+            built: None,
+        }
     }
 
     fn walk(&mut self) {
@@ -251,8 +280,10 @@ impl Completer {
         match ctx.kind {
             Kind::Slash => {
                 let q = ctx.query.to_lowercase();
-                let mut cmds: Vec<&(&str, &str)> =
-                    SLASH_COMMANDS.iter().filter(|(n, _)| n.contains(q.as_str())).collect();
+                let mut cmds: Vec<&(&str, &str)> = SLASH_COMMANDS
+                    .iter()
+                    .filter(|(n, _)| n.contains(q.as_str()))
+                    .collect();
                 cmds.sort_by_key(|(n, _)| (!n.starts_with(q.as_str()), *n));
                 cmds.into_iter()
                     .map(|(n, d)| Item {
@@ -304,7 +335,11 @@ pub struct Completion {
 
 impl Completion {
     pub fn new(root: PathBuf) -> Self {
-        Self { completer: Completer::new(root), popup: None, dismissed: None }
+        Self {
+            completer: Completer::new(root),
+            popup: None,
+            dismissed: None,
+        }
     }
 
     /// Re-evaluate after the editor changed. `force` (Tab) opens even a dismissed popup and
@@ -336,7 +371,13 @@ impl Completion {
             self.popup = None;
             return;
         }
-        self.popup = Some(Popup { ctx, items, sel: 0, moved: false, explicit });
+        self.popup = Some(Popup {
+            ctx,
+            items,
+            sel: 0,
+            moved: false,
+            explicit,
+        });
     }
 
     pub fn close(&mut self) {
@@ -363,7 +404,9 @@ impl Completion {
     /// where sending the partial token as text would be meaningless (a fully typed command closes
     /// the popup first, so Enter still sends it). Otherwise Enter sends the message.
     pub fn enter_accepts(&self) -> bool {
-        self.popup.as_ref().is_some_and(|p| p.moved || p.ctx.kind == Kind::Slash)
+        self.popup
+            .as_ref()
+            .is_some_and(|p| p.moved || p.ctx.kind == Kind::Slash)
     }
 
     /// Insert the highlighted candidate. Directories keep the popup open one level deeper.
@@ -447,37 +490,75 @@ mod tests {
     #[test]
     fn slash_context_only_at_the_start_of_the_first_line() {
         let c = ctx("/cl", 0, 3, false).unwrap();
-        assert_eq!((c.kind, c.start, c.end, c.query.as_str()), (Kind::Slash, 0, 3, "cl"));
-        assert!(ctx("  /cl", 0, 5, false).is_some(), "leading whitespace is fine");
-        assert!(ctx("/cl", 1, 3, false).is_none(), "second line: not a command");
-        assert!(ctx("say /cl", 0, 7, false).is_none(), "mid-text: not a command");
-        assert!(ctx("/usr/bin", 0, 8, false).is_none(), "a second slash makes it a path, not a command");
-        assert_eq!(ctx("/", 0, 1, false).unwrap().query, "", "bare slash lists every command");
+        assert_eq!(
+            (c.kind, c.start, c.end, c.query.as_str()),
+            (Kind::Slash, 0, 3, "cl")
+        );
+        assert!(
+            ctx("  /cl", 0, 5, false).is_some(),
+            "leading whitespace is fine"
+        );
+        assert!(
+            ctx("/cl", 1, 3, false).is_none(),
+            "second line: not a command"
+        );
+        assert!(
+            ctx("say /cl", 0, 7, false).is_none(),
+            "mid-text: not a command"
+        );
+        assert!(
+            ctx("/usr/bin", 0, 8, false).is_none(),
+            "a second slash makes it a path, not a command"
+        );
+        assert_eq!(
+            ctx("/", 0, 1, false).unwrap().query,
+            "",
+            "bare slash lists every command"
+        );
     }
 
     #[test]
     fn at_token_completes_files_automatically() {
         let c = ctx("look at @src/tu", 0, 15, false).unwrap();
-        assert_eq!((c.kind, c.at, c.start, c.end, c.query.as_str()), (Kind::File, true, 8, 15, "src/tu"));
+        assert_eq!(
+            (c.kind, c.at, c.start, c.end, c.query.as_str()),
+            (Kind::File, true, 8, 15, "src/tu")
+        );
         assert_eq!(ctx("@", 0, 1, false).unwrap().query, "");
-        assert!(ctx("a@b", 0, 3, false).is_none(), "an @ inside a word (an e-mail) is not a mention");
+        assert!(
+            ctx("a@b", 0, 3, false).is_none(),
+            "an @ inside a word (an e-mail) is not a mention"
+        );
     }
 
     #[test]
     fn bare_path_tokens_need_an_explicit_tab() {
         assert!(ctx("open src/tu", 0, 11, false).is_none());
         let c = ctx("open src/tu", 0, 11, true).unwrap();
-        assert_eq!((c.kind, c.at, c.query.as_str()), (Kind::File, false, "src/tu"));
-        assert!(ctx("open src", 0, 8, true).is_none(), "no slash → not a path even on Tab");
+        assert_eq!(
+            (c.kind, c.at, c.query.as_str()),
+            (Kind::File, false, "src/tu")
+        );
+        assert!(
+            ctx("open src", 0, 8, true).is_none(),
+            "no slash → not a path even on Tab"
+        );
     }
 
     #[test]
     fn context_uses_only_the_text_before_the_caret() {
         let c = ctx("@src/tui and more", 0, 4, false).unwrap();
         assert_eq!((c.end, c.query.as_str()), (4, "src"));
-        assert!(ctx("hello ", 0, 6, false).is_none(), "caret after a space: no token");
+        assert!(
+            ctx("hello ", 0, 6, false).is_none(),
+            "caret after a space: no token"
+        );
         let c = ctx("日本 @ファイル", 0, 6, false).unwrap();
-        assert_eq!((c.start, c.end, c.query.as_str()), (3, 6, "ファ"), "columns are chars, not bytes");
+        assert_eq!(
+            (c.start, c.end, c.query.as_str()),
+            (3, 6, "ファ"),
+            "columns are chars, not bytes"
+        );
     }
 
     fn entries(paths: &[&str]) -> Vec<Entry> {
@@ -491,7 +572,10 @@ mod tests {
     #[test]
     fn empty_query_lists_root_children_dirs_first() {
         let e = entries(&["Cargo.toml", "src/", "src/main.rs", "README.md", "assets/"]);
-        assert_eq!(names(&rank(&e, "", 10)), ["assets/", "src/", "Cargo.toml", "README.md"]);
+        assert_eq!(
+            names(&rank(&e, "", 10)),
+            ["assets/", "src/", "Cargo.toml", "README.md"]
+        );
     }
 
     #[test]
@@ -506,7 +590,12 @@ mod tests {
         // basename prefixes first (shallower wins), then basename substring
         assert_eq!(
             names(&rank(&e, "render", 10)),
-            ["render.rs", "docs/render-notes.md", "src/tui/render.rs", "src/other/unrelated_render_x.rs"]
+            [
+                "render.rs",
+                "docs/render-notes.md",
+                "src/tui/render.rs",
+                "src/other/unrelated_render_x.rs"
+            ]
         );
         // case-insensitive
         assert_eq!(rank(&e, "RENDER", 10).len(), 4);
@@ -518,10 +607,24 @@ mod tests {
 
     #[test]
     fn slash_queries_drill_down_one_level() {
-        let e = entries(&["src/", "src/tui/", "src/tui/mod.rs", "src/tools/", "src/main.rs", "srcx/"]);
-        assert_eq!(names(&rank(&e, "src/", 10)), ["src/tools/", "src/tui/", "src/main.rs"]);
+        let e = entries(&[
+            "src/",
+            "src/tui/",
+            "src/tui/mod.rs",
+            "src/tools/",
+            "src/main.rs",
+            "srcx/",
+        ]);
+        assert_eq!(
+            names(&rank(&e, "src/", 10)),
+            ["src/tools/", "src/tui/", "src/main.rs"]
+        );
         assert_eq!(names(&rank(&e, "src/t", 10)), ["src/tools/", "src/tui/"]);
-        assert_eq!(names(&rank(&e, "./src/m", 10)), ["src/main.rs"], "leading ./ is ignored");
+        assert_eq!(
+            names(&rank(&e, "./src/m", 10)),
+            ["src/main.rs"],
+            "leading ./ is ignored"
+        );
         assert_eq!(names(&rank(&e, "src/tui/", 10)), ["src/tui/mod.rs"]);
         assert!(rank(&e, "nope/", 10).is_empty());
         // a drill-down that finds nothing from the root falls back to a path match
@@ -540,7 +643,11 @@ mod tests {
     struct TmpTree(PathBuf);
     impl TmpTree {
         fn new(tag: &str) -> Self {
-            let d = std::env::temp_dir().join(format!("re-complete-{tag}-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+            let d = std::env::temp_dir().join(format!(
+                "re-complete-{tag}-{}-{:?}",
+                std::process::id(),
+                std::time::SystemTime::now()
+            ));
             std::fs::create_dir_all(&d).unwrap();
             Self(d)
         }
@@ -557,7 +664,10 @@ mod tests {
     }
 
     fn index_paths(root: &Path, cap: usize) -> Vec<String> {
-        build_index(root, cap, Duration::from_secs(5)).into_iter().map(|e| e.path).collect()
+        build_index(root, cap, Duration::from_secs(5))
+            .into_iter()
+            .map(|e| e.path)
+            .collect()
     }
 
     #[test]
@@ -570,12 +680,27 @@ mod tests {
         t.file("my notes.txt");
         std::fs::write(t.0.join(".gitignore"), "target/\n").unwrap();
         let p = index_paths(&t.0, 1000);
-        assert!(p.contains(&"src/".to_string()) && p.contains(&"src/main.rs".to_string()), "{p:?}");
-        assert!(p.contains(&".github/ci.yml".to_string()), "dot-files are kept: {p:?}");
+        assert!(
+            p.contains(&"src/".to_string()) && p.contains(&"src/main.rs".to_string()),
+            "{p:?}"
+        );
+        assert!(
+            p.contains(&".github/ci.yml".to_string()),
+            "dot-files are kept: {p:?}"
+        );
         assert!(p.contains(&".gitignore".to_string()));
-        assert!(!p.iter().any(|x| x.starts_with(".git/") || x == ".git/"), ".git skipped: {p:?}");
-        assert!(!p.iter().any(|x| x.starts_with("target")), "gitignored (without a repo): {p:?}");
-        assert!(!p.iter().any(|x| x.contains(' ')), "whitespace paths skipped: {p:?}");
+        assert!(
+            !p.iter().any(|x| x.starts_with(".git/") || x == ".git/"),
+            ".git skipped: {p:?}"
+        );
+        assert!(
+            !p.iter().any(|x| x.starts_with("target")),
+            "gitignored (without a repo): {p:?}"
+        );
+        assert!(
+            !p.iter().any(|x| x.contains(' ')),
+            "whitespace paths skipped: {p:?}"
+        );
     }
 
     #[test]
@@ -604,7 +729,10 @@ mod tests {
     }
 
     fn values(c: &Completion) -> Vec<String> {
-        c.popup.as_ref().map(|p| p.items.iter().map(|i| i.value.clone()).collect()).unwrap_or_default()
+        c.popup
+            .as_ref()
+            .map(|p| p.items.iter().map(|i| i.value.clone()).collect())
+            .unwrap_or_default()
     }
 
     #[test]
@@ -614,7 +742,11 @@ mod tests {
         c.refresh(&e, false);
         assert_eq!(values(&c), ["@src/main.rs"]);
         c.tab(&mut e);
-        assert_eq!(e.text(), "see @src/main.rs ", "file + trailing space, @ kept");
+        assert_eq!(
+            e.text(),
+            "see @src/main.rs ",
+            "file + trailing space, @ kept"
+        );
         assert_eq!(e.col, e.text().chars().count());
         assert!(c.popup.is_none(), "popup closes after a file");
     }
@@ -627,7 +759,11 @@ mod tests {
         assert_eq!(values(&c)[0], "@src/", "the directory itself ranks first");
         c.tab(&mut e);
         assert_eq!(e.text(), "@src/", "no trailing space after a directory");
-        assert_eq!(values(&c), ["@src/lib.rs", "@src/main.rs"], "drilled one level down");
+        assert_eq!(
+            values(&c),
+            ["@src/lib.rs", "@src/main.rs"],
+            "drilled one level down"
+        );
         c.select(1);
         c.tab(&mut e);
         assert_eq!(e.text(), "@src/main.rs ");
@@ -636,11 +772,19 @@ mod tests {
     #[test]
     fn accept_replaces_only_the_token_before_the_caret_and_hops_an_existing_space() {
         let (mut c, _t) = comp_with(&["src/main.rs"]);
-        let mut e = Editor { lines: vec!["a @ma b".into()], row: 0, col: 5 };
+        let mut e = Editor {
+            lines: vec!["a @ma b".into()],
+            row: 0,
+            col: 5,
+        };
         c.refresh(&e, false);
         c.tab(&mut e);
         assert_eq!(e.text(), "a @src/main.rs b");
-        assert_eq!(e.col, "a @src/main.rs ".chars().count(), "caret hops the existing space");
+        assert_eq!(
+            e.col,
+            "a @src/main.rs ".chars().count(),
+            "caret hops the existing space"
+        );
     }
 
     #[test]
@@ -650,7 +794,11 @@ mod tests {
         c.refresh(&e, false);
         assert!(c.popup.is_none(), "bare path does not auto-open");
         c.tab(&mut e);
-        assert_eq!(e.text(), "open src/tui/mod.rs ", "single candidate accepted immediately, no @ added");
+        assert_eq!(
+            e.text(),
+            "open src/tui/mod.rs ",
+            "single candidate accepted immediately, no @ added"
+        );
     }
 
     #[test]
@@ -681,7 +829,10 @@ mod tests {
         assert!(c.popup.is_none());
         e.insert_char('i'); // still the same token
         c.refresh(&e, false);
-        assert!(c.popup.is_none(), "stays closed while editing the dismissed token");
+        assert!(
+            c.popup.is_none(),
+            "stays closed while editing the dismissed token"
+        );
         c.tab(&mut e); // explicit Tab overrides the dismissal
         assert!(c.popup.is_some() || e.text() != "@mai");
         e.insert_char(' '); // leave the token…
@@ -710,24 +861,42 @@ mod tests {
         let mut e = ed("@a");
         // no popup: nothing is consumed (Up/Down move the caret, Esc cancels a turn, Enter sends)
         c.close();
-        for k in [KeyCode::Esc, KeyCode::Up, KeyCode::Down, KeyCode::Enter, KeyCode::BackTab] {
+        for k in [
+            KeyCode::Esc,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Enter,
+            KeyCode::BackTab,
+        ] {
             assert!(!c.key(k, &mut e), "{k:?} must pass through without a popup");
         }
         c.refresh(&e, false);
-        assert!(!c.key(KeyCode::Enter, &mut e), "popup open but nothing chosen: Enter sends");
-        assert!(!c.key(KeyCode::Char('x'), &mut e), "typing is never consumed");
+        assert!(
+            !c.key(KeyCode::Enter, &mut e),
+            "popup open but nothing chosen: Enter sends"
+        );
+        assert!(
+            !c.key(KeyCode::Char('x'), &mut e),
+            "typing is never consumed"
+        );
         assert!(c.key(KeyCode::Down, &mut e));
         assert_eq!(c.popup.as_ref().unwrap().sel, 1);
         assert!(c.key(KeyCode::BackTab, &mut e));
         assert_eq!(c.popup.as_ref().unwrap().sel, 0);
         assert!(c.key(KeyCode::Up, &mut e));
         assert_eq!(c.popup.as_ref().unwrap().sel, 1, "Up wraps");
-        assert!(c.key(KeyCode::Enter, &mut e), "highlight moved: Enter accepts");
+        assert!(
+            c.key(KeyCode::Enter, &mut e),
+            "highlight moved: Enter accepts"
+        );
         assert_eq!(e.text(), "@a2.txt ");
         c.refresh(&ed("@a"), false);
         assert!(c.key(KeyCode::Esc, &mut e), "Esc closes the popup first");
         assert!(c.popup.is_none());
-        assert!(!c.key(KeyCode::Esc, &mut e), "the next Esc is free to cancel generation");
+        assert!(
+            !c.key(KeyCode::Esc, &mut e),
+            "the next Esc is free to cancel generation"
+        );
     }
 
     #[test]
@@ -748,22 +917,32 @@ mod tests {
         assert_eq!(values(&c), ["/clear"]);
         c.tab(&mut e);
         assert_eq!(e.text(), "/clear", "no trailing space for a command");
-        assert!(c.popup.is_none(), "fully typed command has nothing left to complete");
+        assert!(
+            c.popup.is_none(),
+            "fully typed command has nothing left to complete"
+        );
         let e = ed("/zzz");
         c.refresh(&e, false);
         assert!(c.popup.is_none(), "unknown command: no popup");
         let e = ed("/");
         c.refresh(&e, false);
-        assert_eq!(values(&c).len(), SLASH_COMMANDS.len(), "bare slash lists the commands");
+        assert_eq!(
+            values(&c).len(),
+            SLASH_COMMANDS.len(),
+            "bare slash lists the commands"
+        );
     }
 
     #[test]
     fn enter_accepts_a_highlighted_slash_command_without_moving() {
         let (mut c, _t) = comp_with(&[]);
-        let mut e = ed("/c");
+        let mut e = ed("/cl");
         c.refresh(&e, false);
         assert_eq!(values(&c), ["/clear"]);
-        assert!(c.enter_accepts(), "a slash popup accepts on Enter without moving the selection");
+        assert!(
+            c.enter_accepts(),
+            "a slash popup accepts on Enter without moving the selection"
+        );
         assert!(c.key(KeyCode::Enter, &mut e));
         assert_eq!(e.text(), "/clear");
         // A fully typed command closes the popup, so Enter sends it instead.
@@ -793,10 +972,18 @@ mod tests {
         t.file("new.txt");
         c.close();
         c.refresh(&e, false);
-        assert_eq!(values(&c), ["@old.txt"], "fresh cache: no re-walk per session");
+        assert_eq!(
+            values(&c),
+            ["@old.txt"],
+            "fresh cache: no re-walk per session"
+        );
         c.completer.built = Some(Instant::now() - INDEX_TTL - Duration::from_secs(1));
         c.close();
         c.refresh(&e, false);
-        assert_eq!(values(&c), ["@new.txt", "@old.txt"], "stale cache re-walked at session start");
+        assert_eq!(
+            values(&c),
+            ["@new.txt", "@old.txt"],
+            "stale cache re-walked at session start"
+        );
     }
 }

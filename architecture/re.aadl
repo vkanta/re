@@ -1,0 +1,224 @@
+-- re: a confined worker run, as merged on main (AADL v2.3, analysed by spar).
+--
+-- One parent re (the worker runner, CTRL-002) hands a task to a child `re exec` (CTRL-003)
+-- that runs inside a zwinger session (CTRL-005). The child reaches the hosted model (CTRL-004)
+-- only through the parent's loopback relay, which holds the provider token. The parent turns
+-- the child's final record and worktree into a report and a branch for the requester (CTRL-001
+-- or the owner, CTRL-006). The ids are the STPA control structure in
+-- artifacts/stpa-control-structure.yaml.
+--
+-- zwinger's own model is reused unchanged (architecture/zwinger/, vendored from zwinger
+-- main 23942ea): `worker` is a Zwinger::Node.Confined, so zwinger's fail-closed claims are part of
+-- this model. re's part of the confined run, the `re exec` process, is the separate component
+-- `agent`: it is the command that runs as worker.session. It is not declared as an extension of
+-- Zwinger::Session, because spar does not carry EMV2 annexes through `extends`
+-- (pulseengine/spar#742), and zwinger's claims would silently drop out.
+--
+-- Only what is merged is modelled. The MCP server (re mcp-serve), the kapsel shell
+-- (CTRL-007), web access through zwinger's HTTPS proxy and the warte swarm sidecar are
+-- design or in review; each is added here when it lands.
+--
+-- The EMV2 annexes state:
+--   fail-closed, parent side: nothing the worker wrote becomes an action on the parent's host.
+--     The worktree is untrusted (ValueError from `agent`); the parent's git refuses or
+--     neutralises it (an error sink), and `git_out` declares no out propagation.
+--   stop: a worker that stops making progress is a ServiceOmission the parent sinks: it stops
+--     the process group and reports Incomplete or Failed (REQ-WORKER-007).
+--   relay: a request without the relay's secret, over the size or count limits, or to another
+--     path is refused at the relay (an error sink).
+--   known gap, pinned: the final record's content is the model's word. A wrong answer that
+--     claims success reaches the requester's report as a ValueError. The requester checks it
+--     (REQ-WORKER-003); nothing in re does yet.
+
+package Re
+public
+  with Zwinger;
+  with Zwinger_Profile;
+  with Data_Model;
+
+  data Task
+    -- The prompt and the budgets (steps, tokens, wall time).
+    properties
+      Data_Model::Data_Representation => Struct;
+  end Task;
+
+  data FinalRecord
+    -- re exec's last JSON line: status, exit code, answer, error, budget, usage.
+    properties
+      Data_Model::Data_Representation => Struct;
+  end FinalRecord;
+
+  data WorktreeFiles
+    -- The worker's worktree as the parent's git reads it. Untrusted: it may hold git config,
+    -- hooks or a nested repository.
+    properties
+      Data_Model::Data_Representation => Struct;
+  end WorktreeFiles;
+
+  data Report
+    -- The worker report: status (done, incomplete, failed), branch, commit, diff stat.
+    properties
+      Data_Model::Data_Representation => Struct;
+  end Report;
+
+  data ProviderToken
+    -- The real provider token, read from a file (token_file). The worker never holds it.
+    properties
+      Data_Model::Data_Representation => Struct;
+  end ProviderToken;
+
+  data ProviderRequest
+    -- A chat request as the relay forwards it: model fixed, provider token added.
+    properties
+      Data_Model::Data_Representation => Struct;
+  end ProviderRequest;
+
+  -- Who asks for the work: a Claude session (CTRL-001) or the owner (CTRL-006).
+  device Requester
+    features
+      task_out  : out data port Task;
+      report_in : in data port Report;
+    annex EMV2 {**
+      use types ErrorLibrary;
+      error propagations
+        report_in : in propagation {ValueError};
+      end propagations;
+    **};
+  end Requester;
+
+  device implementation Requester.Any
+  end Requester.Any;
+
+  -- The parent re: the worker runner (CTRL-002, src/worker/run.rs and worktree.rs).
+  process Supervisor
+    features
+      task_in   : in data port Task;
+      task_out  : out data port Task;
+      final_in  : in data port FinalRecord;
+      tree_in   : in data port WorktreeFiles;
+      report_out : out data port Report;
+      git_out   : out data port Zwinger::HostAccess;  -- the parent's git on the repository
+    annex EMV2 {**
+      use types ErrorLibrary;
+      error propagations
+        final_in   : in propagation {ValueError, ServiceOmission};
+        tree_in    : in propagation {ValueError};
+        report_out : out propagation {ValueError};
+        -- git_out declares no out propagation: nothing the worker wrote becomes an action on
+        -- the parent's host. Adding one here would be the parent-side claim breaking.
+      flows
+        stalled      : error sink final_in {ServiceOmission};         -- stop, then Incomplete
+        hostile_tree : error sink tree_in {ValueError};               -- hardened git refuses it
+        model_word   : error path final_in {ValueError} -> report_out {ValueError};  -- known gap
+      end propagations;
+    **};
+  end Supervisor;
+
+  process implementation Supervisor.Runner
+  end Supervisor.Runner;
+
+  -- The child `re exec` (CTRL-003). It runs as worker.session; its network is the session's
+  -- egress, so it has no network port of its own.
+  process Agent
+    features
+      task_in   : in data port Task;
+      final_out : out data port FinalRecord;
+      tree_out  : out data port WorktreeFiles;
+    annex EMV2 {**
+      use types ErrorLibrary;
+      error propagations
+        final_out : out propagation {ValueError, ServiceOmission};
+        tree_out  : out propagation {ValueError};
+      flows
+        wrong_answer : error source final_out {ValueError};       -- the model is wrong or lies
+        no_progress  : error source final_out {ServiceOmission};  -- a stalled or looping turn
+        hostile_tree : error source tree_out {ValueError};        -- config, hooks, nested .git
+      end propagations;
+    **};
+  end Agent;
+
+  process implementation Agent.Exec
+  end Agent.Exec;
+
+  -- The loopback relay (src/worker/relay.rs): the worker's only network peer.
+  process Relay
+    features
+      chat_in      : in data port Zwinger::Traffic;  -- requests from the confined session
+      token_in     : in data port ProviderToken;
+      upstream_out : out data port ProviderRequest;
+    annex EMV2 {**
+      use types ErrorLibrary;
+      error propagations
+        chat_in : in propagation {ValueError};
+      flows
+        refused : error sink chat_in {ValueError};  -- no secret, too big, too many, wrong path
+      end propagations;
+    **};
+  end Relay;
+
+  process implementation Relay.Loopback
+  end Relay.Loopback;
+
+  -- Where the provider token lives: a file named by token_file.
+  device SecretFile
+    features
+      token_out : out data port ProviderToken;
+  end SecretFile;
+
+  device implementation SecretFile.TokenFile
+  end SecretFile.TokenFile;
+
+  -- The hosted model (CTRL-004). Replies are not modelled; ports mean "may send to".
+  device Model
+    features
+      requests_in : in data port ProviderRequest;
+  end Model;
+
+  device implementation Model.Hosted
+  end Model.Hosted;
+
+  -- The repository the worktree belongs to, on the parent's host. Its in propagation is where
+  -- a broken parent-side claim would arrive.
+  device Repository
+    features
+      access_in : in data port Zwinger::HostAccess;
+    annex EMV2 {**
+      use types ErrorLibrary;
+      error propagations
+        access_in : in propagation {ItemCommission};
+      end propagations;
+    **};
+  end Repository;
+
+  device implementation Repository.Git
+  end Repository.Git;
+
+  system Host
+  end Host;
+
+  system implementation Host.Worker
+    subcomponents
+      requester  : device Requester.Any;
+      supervisor : process Supervisor.Runner;
+      agent      : process Agent.Exec;          -- runs as worker.session
+      worker     : system Zwinger::Node.Confined;
+      relay      : process Relay.Loopback;
+      secrets    : device SecretFile.TokenFile;
+      model      : device Model.Hosted;
+      repo       : device Repository.Git;
+    connections
+      c_task    : port requester.task_out -> supervisor.task_in;
+      c_spawn   : port supervisor.task_out -> agent.task_in;      -- prompt on stdin
+      c_final   : port agent.final_out -> supervisor.final_in;    -- stdout, JSON lines
+      c_tree    : port agent.tree_out -> supervisor.tree_in;      -- the worktree
+      c_report  : port supervisor.report_out -> requester.report_in;
+      c_git     : port supervisor.git_out -> repo.access_in;
+      c_egress  : port worker.egress -> relay.chat_in;            -- the only network
+      c_token   : port secrets.token_out -> relay.token_in;
+      c_model   : port relay.upstream_out -> model.requests_in;
+    properties
+      Zwinger_Profile::Profile_Name => "re-worker" applies to worker.session;
+      Zwinger_Profile::Network_Mode => confined applies to worker.session;
+  end Host.Worker;
+
+end Re;

@@ -40,7 +40,10 @@ fn str_field(json: &str, key: &str) -> Option<String> {
 fn num_field(json: &str, key: &str) -> Option<u64> {
     let pat = format!("\"{key}\"");
     let i = json.find(&pat)?;
-    let rest = json[i + pat.len()..].trim_start().strip_prefix(':')?.trim_start();
+    let rest = json[i + pat.len()..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     let tail = &rest[digits.len()..];
     if digits.is_empty() || tail.is_empty() {
@@ -62,12 +65,17 @@ pub fn target(name: &str, preview: &str) -> Option<String> {
     match name {
         "read" => {
             let path = str_field(preview, "path")?;
-            Some(match (num_field(preview, "start_line"), num_field(preview, "end_line")) {
-                (Some(a), Some(b)) => format!("{path}:{a}-{b}"),
-                (Some(a), None) => format!("{path}:{a}-"),
-                (None, Some(b)) => format!("{path}:1-{b}"),
-                (None, None) => path,
-            })
+            Some(
+                match (
+                    num_field(preview, "start_line"),
+                    num_field(preview, "end_line"),
+                ) {
+                    (Some(a), Some(b)) => format!("{path}:{a}-{b}"),
+                    (Some(a), None) => format!("{path}:{a}-"),
+                    (None, Some(b)) => format!("{path}:1-{b}"),
+                    (None, None) => path,
+                },
+            )
         }
         "write" | "edit" => str_field(preview, "path"),
         "bash" => str_field(preview, "command").map(|c| clip(c.trim(), 60)),
@@ -93,7 +101,11 @@ pub fn label(name: &str, preview: &str, fallback_max: usize) -> String {
 /// `max_cols` chars, plus how many lines were left out. Blank trailing lines are dropped.
 pub fn output_lines(output: &str, max_lines: usize, max_cols: usize) -> (Vec<String>, usize) {
     let all: Vec<&str> = output.trim_end().lines().collect();
-    let shown = all.iter().take(max_lines).map(|l| clip(l.trim_end(), max_cols)).collect();
+    let shown = all
+        .iter()
+        .take(max_lines)
+        .map(|l| clip(l.trim_end(), max_cols))
+        .collect();
     (shown, all.len().saturating_sub(max_lines))
 }
 
@@ -106,20 +118,32 @@ mod tests {
         let p = r#"{"path": "src/main.rs", "start_line": 10, "end_line": 40}"#;
         assert_eq!(target("read", p).unwrap(), "src/main.rs:10-40");
         assert_eq!(target("read", r#"{"path": "a.rs"}"#).unwrap(), "a.rs");
-        assert_eq!(target("read", r#"{"path":"a.rs","start_line":5}"#).unwrap(), "a.rs:5-");
-        assert_eq!(target("read", r#"{"path":"a.rs","end_line":9}"#).unwrap(), "a.rs:1-9");
+        assert_eq!(
+            target("read", r#"{"path":"a.rs","start_line":5}"#).unwrap(),
+            "a.rs:5-"
+        );
+        assert_eq!(
+            target("read", r#"{"path":"a.rs","end_line":9}"#).unwrap(),
+            "a.rs:1-9"
+        );
     }
 
     #[test]
     fn numbers_cut_mid_digit_are_not_trusted() {
-        assert_eq!(target("read", r#"{"path": "a.rs", "start_line": 12"#).unwrap(), "a.rs");
+        assert_eq!(
+            target("read", r#"{"path": "a.rs", "start_line": 12"#).unwrap(),
+            "a.rs"
+        );
     }
 
     #[test]
     fn write_and_edit_show_the_path_even_when_the_rest_is_cut() {
         let p = r##"{"path": "src/tui/render.rs", "old_string": "#[cfg(test)] mod te"##;
         assert_eq!(target("edit", p).unwrap(), "src/tui/render.rs");
-        assert_eq!(target("write", r#"{"path":"x.txt","content":"hel"#).unwrap(), "x.txt");
+        assert_eq!(
+            target("write", r#"{"path":"x.txt","content":"hel"#).unwrap(),
+            "x.txt"
+        );
     }
 
     #[test]
@@ -135,19 +159,34 @@ mod tests {
     #[test]
     fn a_cut_string_is_never_shown_as_complete() {
         assert_eq!(target("bash", r#"{"command": "cargo te"#), None);
-        assert_eq!(label("bash", r#"{"command": "cargo te"#, 10), "{\"command\"…");
+        assert_eq!(
+            label("bash", r#"{"command": "cargo te"#, 10),
+            "{\"command\"…"
+        );
     }
 
     #[test]
     fn web_fetch_prefers_url_then_query() {
-        assert_eq!(target("web_fetch", r#"{"url": "https://a.dev/x"}"#).unwrap(), "https://a.dev/x");
-        assert_eq!(target("web_fetch", r#"{"query": "rust async"}"#).unwrap(), "“rust async”");
+        assert_eq!(
+            target("web_fetch", r#"{"url": "https://a.dev/x"}"#).unwrap(),
+            "https://a.dev/x"
+        );
+        assert_eq!(
+            target("web_fetch", r#"{"query": "rust async"}"#).unwrap(),
+            "“rust async”"
+        );
     }
 
     #[test]
     fn search_shows_pattern_and_scope() {
-        assert_eq!(target("search", r#"{"pattern": "fn main", "path": "src"}"#).unwrap(), "/fn main/ in src");
-        assert_eq!(target("search", r#"{"pattern": "TODO"}"#).unwrap(), "/TODO/");
+        assert_eq!(
+            target("search", r#"{"pattern": "fn main", "path": "src"}"#).unwrap(),
+            "/fn main/ in src"
+        );
+        assert_eq!(
+            target("search", r#"{"pattern": "TODO"}"#).unwrap(),
+            "/TODO/"
+        );
     }
 
     #[test]
@@ -159,15 +198,25 @@ mod tests {
 
     #[test]
     fn multibyte_values_do_not_panic() {
-        assert_eq!(target("read", r#"{"path": "dossier/été.txt"}"#).unwrap(), "dossier/été.txt");
+        assert_eq!(
+            target("read", r#"{"path": "dossier/été.txt"}"#).unwrap(),
+            "dossier/été.txt"
+        );
         assert_eq!(clip("ééééé", 3), "ééé…");
     }
 
     #[test]
     fn output_lines_caps_rows_and_columns_and_counts_the_rest() {
         let out = "a\nb\nc\nd\n\n\n";
-        assert_eq!(output_lines(out, 2, 10), (vec!["a".to_string(), "b".to_string()], 2));
-        assert_eq!(output_lines(out, 10, 10).1, 0, "trailing blanks are not 'hidden lines'");
+        assert_eq!(
+            output_lines(out, 2, 10),
+            (vec!["a".to_string(), "b".to_string()], 2)
+        );
+        assert_eq!(
+            output_lines(out, 10, 10).1,
+            0,
+            "trailing blanks are not 'hidden lines'"
+        );
         let (rows, _) = output_lines(&"x".repeat(50), 5, 8);
         assert_eq!(rows, ["xxxxxxxx…"]);
         assert_eq!(output_lines("", 5, 5), (vec![], 0));

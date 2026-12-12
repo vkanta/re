@@ -10,13 +10,17 @@ use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
 use serde_json::{Value, json};
 
+mod confine;
 mod websearch;
 
 pub mod subagent;
 
 use crate::diff;
 use crate::mcp::McpServer;
-use websearch::{collapse_ws, html_to_text, is_public_ip, parse_bing_results, parse_ddg_results, percent_encode, split_http_url, WebResult};
+use websearch::{
+    WebResult, collapse_ws, html_to_text, is_public_ip, parse_bing_results, parse_ddg_results,
+    percent_encode, split_http_url,
+};
 
 const SEARCH_MAX_RESULTS_CAP: usize = 500;
 const READ_FILE_CAP_BYTES: u64 = 1_000_000; // skip files larger than ~1 MB in search
@@ -80,6 +84,9 @@ pub struct Registry {
     /// Subagent runner (model + tools for spawned agents); set from the TUI after the agent
     /// is built. `None` disables the `task` tool entirely.
     subagents: Option<Arc<subagent::SubagentRunner>>,
+    /// Headless confinement (`Registry::confined`): every `path` argument must resolve inside
+    /// `root`, and a file must be regular and at most `READ_FILE_CAP_BYTES`.
+    confined: bool,
 }
 
 impl Registry {
@@ -89,7 +96,11 @@ impl Registry {
             all
         } else {
             all.into_iter()
-                .filter(|s| allow_builtins.iter().any(|a| canonical_tool_name(a) == s.name))
+                .filter(|s| {
+                    allow_builtins
+                        .iter()
+                        .any(|a| canonical_tool_name(a) == s.name)
+                })
                 .collect()
         };
         Self {
@@ -99,6 +110,7 @@ impl Registry {
             mcp_servers: HashMap::new(),
             lsp: None,
             subagents: None,
+            confined: false,
         }
     }
 
@@ -158,7 +170,12 @@ impl Registry {
     /// `run_with_cancel` with an always-false flag — used by callers (tests, one-off scripts)
     /// that have no cancellation source of their own.
     pub async fn run(&self, name: &str, args: &Value) -> ToolOutcome {
-        self.run_with_cancel(name, args, Arc::new(std::sync::atomic::AtomicBool::new(false))).await
+        self.run_with_cancel(
+            name,
+            args,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .await
     }
 
     /// Execute a tool call with a shared cancellation flag. `task` forwards it to every
@@ -177,6 +194,11 @@ impl Registry {
             return ToolOutcome::err(format!(
                 "tool `{name}` is not enabled (see agent.allow_tools)"
             ));
+        }
+        if self.confined {
+            if let Err(e) = confine::check(&self.root, args) {
+                return ToolOutcome::err(e);
+            }
         }
         // clone inputs so the blocking closure is 'static (spawn_blocking)
         let root = self.root.clone();
@@ -246,12 +268,20 @@ impl Registry {
         }
         changed.sort_by_key(|(p, _)| p.clone());
         let mut batch: Vec<(PathBuf, u8)> = deleted.iter().map(|p| (p.clone(), 3)).collect();
-        batch.extend(changed.iter().map(|(p, _)| (p.clone(), if before.contains_key(p) { 2 } else { 1 })));
+        batch.extend(
+            changed
+                .iter()
+                .map(|(p, _)| (p.clone(), if before.contains_key(p) { 2 } else { 1 })),
+        );
         mgr.watched_batch(&batch).await;
 
         let mut newly_opened = 0;
         for (path, _) in &changed {
-            if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| LSP_WATCH_EXTS.contains(&e)) {
+            if !path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| LSP_WATCH_EXTS.contains(&e))
+            {
                 continue; // manifest: the notification above was all it needed
             }
             if mgr.is_open_anywhere(path).await {
@@ -269,8 +299,12 @@ impl Registry {
     /// server and a slow one all leave the outcome as it was: the tool call never fails
     /// because of LSP.
     async fn with_lsp_errors(&self, mut out: ToolOutcome, args: &Value) -> ToolOutcome {
-        let Some(mgr) = self.lsp.as_ref() else { return out };
-        let Ok(path_str) = arg_str(args, "path") else { return out };
+        let Some(mgr) = self.lsp.as_ref() else {
+            return out;
+        };
+        let Ok(path_str) = arg_str(args, "path") else {
+            return out;
+        };
         let path = resolve(&self.root, path_str);
         if !path.exists() {
             mgr.file_deleted(&path).await; // drop any stale diagnostics for a vanished file
@@ -300,7 +334,7 @@ impl Registry {
                 output: cap(&output),
                 diff: d.map(|s| cap(&s)),
                 summary: String::new(),
-            lsp_before: None,
+                lsp_before: None,
             },
             Ok(Err(e)) => ToolOutcome::err(format!("{e:#}")),
             Err(_) => ToolOutcome::err("tool execution failed (task join error)"),
@@ -349,6 +383,8 @@ impl Registry {
         let child = match cmd
             .arg(&command)
             .current_dir(&self.root)
+            // Never re's own stdin: under a worker it carries the model channel.
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -402,7 +438,11 @@ impl Registry {
     /// challenge non-browser fingerprints (some answer 202 with a JS page instead of results).
     async fn run_web_fetch(&self, args: &Value) -> ToolOutcome {
         if let Some(url) = args.get("url").and_then(Value::as_str) {
-            if args.get("query").and_then(Value::as_str).is_some_and(|q| !q.trim().is_empty()) {
+            if args
+                .get("query")
+                .and_then(Value::as_str)
+                .is_some_and(|q| !q.trim().is_empty())
+            {
                 return ToolOutcome::err("give exactly one of `url` or `query`, not both");
             }
             return self.fetch_page(url.trim()).await;
@@ -480,10 +520,11 @@ impl Registry {
                 Ok(hp) => hp,
                 Err(e) => return ToolOutcome::err(e),
             };
-            let addrs: Vec<std::net::IpAddr> = match tokio::net::lookup_host((host.as_str(), port)).await {
-                Ok(it) => it.map(|a| a.ip()).collect(),
-                Err(e) => return ToolOutcome::err(format!("cannot resolve {host}: {e}")),
-            };
+            let addrs: Vec<std::net::IpAddr> =
+                match tokio::net::lookup_host((host.as_str(), port)).await {
+                    Ok(it) => it.map(|a| a.ip()).collect(),
+                    Err(e) => return ToolOutcome::err(format!("cannot resolve {host}: {e}")),
+                };
             if addrs.is_empty() {
                 return ToolOutcome::err(format!("cannot resolve {host}"));
             }
@@ -496,20 +537,37 @@ impl Registry {
             let max_time = WEB_FETCH_TIMEOUT_SECS.to_string();
             let fut = tokio::process::Command::new("curl")
                 .args([
-                    "-sS", "--max-time", &max_time, "--max-filesize", "5000000",
-                    "--proto", "=http,https", "--resolve", &pin, "-A", WEB_FETCH_UA,
-                    "-w", "\n%{http_code}\n%{redirect_url}\n%{content_type}", &url,
+                    "-sS",
+                    "--max-time",
+                    &max_time,
+                    "--max-filesize",
+                    "5000000",
+                    "--proto",
+                    "=http,https",
+                    "--resolve",
+                    &pin,
+                    "-A",
+                    WEB_FETCH_UA,
+                    "-w",
+                    "\n%{http_code}\n%{redirect_url}\n%{content_type}",
+                    &url,
                 ])
                 .kill_on_drop(true)
                 .output();
-            let out = match tokio::time::timeout(Duration::from_secs(WEB_FETCH_TIMEOUT_SECS), fut).await {
+            let out = match tokio::time::timeout(Duration::from_secs(WEB_FETCH_TIMEOUT_SECS), fut)
+                .await
+            {
                 Err(_) => return ToolOutcome::err(format!("fetch timed out after {max_time}s")),
                 Ok(Err(e)) => return ToolOutcome::err(format!("failed to run curl: {e}")),
                 Ok(Ok(o)) => o,
             };
             if !out.status.success() {
                 let stderr = String::from_utf8_lossy(&out.stderr);
-                return ToolOutcome::err(format!("curl exit {}: {}", out.status.code().unwrap_or(-1), collapse_ws(stderr.trim())));
+                return ToolOutcome::err(format!(
+                    "curl exit {}: {}",
+                    out.status.code().unwrap_or(-1),
+                    collapse_ws(stderr.trim())
+                ));
             }
             let raw = String::from_utf8_lossy(&out.stdout).into_owned();
             let mut tail = raw.rsplitn(4, '\n');
@@ -525,7 +583,10 @@ impl Registry {
                 return ToolOutcome::err(format!("HTTP {code} fetching {url}"));
             }
             let is_html = ctype.to_ascii_lowercase().contains("html")
-                || body.trim_start().get(..15).is_some_and(|h| h.to_ascii_lowercase().starts_with("<!doctype html") || h.to_ascii_lowercase().starts_with("<html"));
+                || body.trim_start().get(..15).is_some_and(|h| {
+                    h.to_ascii_lowercase().starts_with("<!doctype html")
+                        || h.to_ascii_lowercase().starts_with("<html")
+                });
             let text = if is_html { html_to_text(&body) } else { body };
             return ToolOutcome {
                 ok: true,
@@ -716,20 +777,33 @@ fn first_line_capped(s: &str, max_chars: usize) -> String {
 
 /// Source-file extensions worth syncing to a language server after a bash edit.
 const LSP_WATCH_EXTS: &[&str] = &[
-    "rs", "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "java", "css", "scss",
-    "less", "html", "htm",
+    "rs", "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "java", "css", "scss", "less",
+    "html", "htm",
 ];
 
 /// Manifest/config files that change what language servers see (package graph, settings) even
 /// though they are not source files: servers are told via `workspace/didChangeWatchedFiles`.
 const LSP_WATCH_NAMES: &[&str] = &[
-    "go.mod", "go.sum", "go.work", "Cargo.toml", "Cargo.lock", "pyproject.toml",
-    "pyrightconfig.json", "tsconfig.json", "jsconfig.json", "package.json",
+    "go.mod",
+    "go.sum",
+    "go.work",
+    "Cargo.toml",
+    "Cargo.lock",
+    "pyproject.toml",
+    "pyrightconfig.json",
+    "tsconfig.json",
+    "jsconfig.json",
+    "package.json",
 ];
 
 fn is_lsp_watched(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| LSP_WATCH_NAMES.contains(&n))
-        || path.extension().and_then(|e| e.to_str()).is_some_and(|e| LSP_WATCH_EXTS.contains(&e))
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| LSP_WATCH_NAMES.contains(&n))
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| LSP_WATCH_EXTS.contains(&e))
 }
 
 /// (mtime nanos, size) per source file — size catches same-instant rewrites that mtime alone
@@ -743,7 +817,9 @@ fn snapshot_mtimes(root: &Path) -> FileStamp {
     const MAX_FILES: usize = 5000;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in rd.flatten() {
             if out.len() >= MAX_FILES {
                 return out;
@@ -754,13 +830,29 @@ fn snapshot_mtimes(root: &Path) -> FileStamp {
                 // Skip heavy/irrelevant trees.
                 let name = entry.file_name();
                 let n = name.to_string_lossy();
-                if matches!(n.as_ref(), ".git" | "target" | "node_modules" | ".venv" | "dist" | "vendor" | "build" | "__pycache__" | ".next" | ".tox") {
+                if matches!(
+                    n.as_ref(),
+                    ".git"
+                        | "target"
+                        | "node_modules"
+                        | ".venv"
+                        | "dist"
+                        | "vendor"
+                        | "build"
+                        | "__pycache__"
+                        | ".next"
+                        | ".tox"
+                ) {
                     continue;
                 }
                 stack.push(path);
             } else if is_lsp_watched(&path) {
                 if let Ok(m) = entry.metadata() {
-                    if let Some(ns) = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
+                    if let Some(ns) = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    {
                         out.insert(path, (ns.as_nanos() as u64, m.len()));
                     }
                 }
@@ -810,7 +902,7 @@ pub fn upgrade_allow_tools(allow: &[String]) -> (Vec<String>, Vec<String>) {
         }
     }
     for spec in builtin_specs() {
-        if !out.iter().any(|t| *t == spec.name) {
+        if !out.contains(&spec.name) {
             changes.push(format!("added `{}`", spec.name));
             out.push(spec.name);
         }
@@ -1040,8 +1132,8 @@ fn do_read(root: &Path, args: &Value) -> Result<(String, Option<String>)> {
         }
         Err(e) => return Err(anyhow!(e).context(format!("cannot read {}", path.display()))),
     };
-    let head = &content[..content.len().min(8192)];
-    if head.contains('\0') {
+    // Bytes, not a str slice: byte 8192 can fall inside a multibyte character.
+    if content.as_bytes()[..content.len().min(8192)].contains(&0) {
         bail!("{} is not a text file", path.display());
     }
     let lines: Vec<&str> = content.lines().collect();
@@ -1161,7 +1253,16 @@ fn rel(root: &Path, p: &Path) -> String {
 mod tests {
     #[test]
     fn manifests_and_sources_are_watched_for_bash_edits() {
-        for f in ["go.mod", "go.sum", "Cargo.toml", "pyproject.toml", "tsconfig.json", "a/b.go", "x.py", "y.ts"] {
+        for f in [
+            "go.mod",
+            "go.sum",
+            "Cargo.toml",
+            "pyproject.toml",
+            "tsconfig.json",
+            "a/b.go",
+            "x.py",
+            "y.ts",
+        ] {
             assert!(super::is_lsp_watched(std::path::Path::new(f)), "{f}");
         }
         for f in ["notes.txt", "README.md", "image.png"] {
@@ -1282,6 +1383,22 @@ mod tests {
         assert!(!o.ok && o.output.contains("invalid regex"), "{}", o.output);
     }
 
+    /// A text file whose byte 8192 falls inside a multibyte character (common in CI logs:
+    /// box drawing, check marks) must read like any other text file.
+    #[tokio::test]
+    async fn read_handles_a_multibyte_char_across_the_binary_sniff_boundary() {
+        let dir = tmpdir("utf8");
+        let text = format!("{}\né tail\n", "a".repeat(8190));
+        assert!(
+            !text.is_char_boundary(8192),
+            "fixture must straddle byte 8192"
+        );
+        std::fs::write(dir.path.join("log.txt"), &text).unwrap();
+        let reg = Registry::new(dir.path.clone(), &["read".into()]);
+        let o = reg.run("read", &json!({"path":"log.txt"})).await;
+        assert!(o.ok && o.output.contains("é tail"), "{}", o.output);
+    }
+
     #[tokio::test]
     async fn read_range_and_binary() {
         let dir = tmpdir("rd");
@@ -1357,6 +1474,36 @@ mod tests {
         assert!(!o.ok && o.output.contains("command"), "{}", o.output);
     }
 
+    /// re's stdin is a pipe here, kept open, as under a worker where it carries the model
+    /// channel. A command that reads stdin must see it closed, not block on that pipe.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_commands_never_read_res_stdin() {
+        let dir = tmpdir("sh-stdin");
+        let reg = Registry::new(dir.path.clone(), &["bash".into()]);
+        let mut fds = [0i32; 2];
+        // SAFETY: plain libc calls on descriptors this test owns; fd 0 is restored below.
+        let saved = unsafe {
+            assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+            let saved = libc::dup(0);
+            assert_eq!(libc::dup2(fds[0], 0), 0);
+            saved
+        };
+        let o = tokio::time::timeout(
+            Duration::from_secs(5),
+            reg.run("bash", &json!({"command":"cat; echo read-done"})),
+        )
+        .await;
+        unsafe {
+            libc::dup2(saved, 0);
+            libc::close(saved);
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        let o = o.expect("the command blocked on re's stdin");
+        assert!(o.ok && o.output.contains("read-done"), "{}", o.output);
+    }
+
     #[tokio::test]
     async fn bash_timeout_kills_and_allowlist_enforced() {
         let dir = tmpdir("sh2");
@@ -1384,7 +1531,11 @@ mod tests {
         let dir = tmpdir("alias");
         let allow: Vec<String> = ["read", "web_search", "bogus"].map(String::from).to_vec();
         let reg = Registry::new(dir.path.clone(), &allow);
-        assert_eq!(reg.builtin_names(), ["read", "web_fetch"], "old name enables the renamed tool");
+        assert_eq!(
+            reg.builtin_names(),
+            ["read", "web_fetch"],
+            "old name enables the renamed tool"
+        );
         assert_eq!(Registry::unknown_allowed(&allow), ["bogus"]);
         assert!(Registry::unknown_allowed(&["web_fetch".into(), "bash".into()]).is_empty());
     }
@@ -1396,11 +1547,21 @@ mod tests {
     fn upgrade_allow_tools_migrates_old_configs_and_is_idempotent() {
         let old: Vec<String> = ["search", "web_search", "read"].map(String::from).to_vec();
         let (new, changes) = super::upgrade_allow_tools(&old);
-        assert!(changes.iter().any(|c| c.contains("renamed `web_search`")), "{changes:?}");
+        assert!(
+            changes.iter().any(|c| c.contains("renamed `web_search`")),
+            "{changes:?}"
+        );
         assert!(changes.iter().any(|c| c == "added `task`"), "{changes:?}");
-        assert_eq!(&new[..3], ["search", "web_fetch", "read"], "order preserved, rename in place");
+        assert_eq!(
+            &new[..3],
+            ["search", "web_fetch", "read"],
+            "order preserved, rename in place"
+        );
         for builtin in Registry::new(std::env::temp_dir(), &[]).builtin_names() {
-            assert!(new.contains(&builtin), "`{builtin}` must be present after upgrade");
+            assert!(
+                new.contains(&builtin),
+                "`{builtin}` must be present after upgrade"
+            );
         }
 
         // Idempotent: a second pass changes nothing.
@@ -1412,7 +1573,10 @@ mod tests {
         let dup: Vec<String> = ["web_search", "web_fetch"].map(String::from).to_vec();
         let (new, changes) = super::upgrade_allow_tools(&dup);
         assert_eq!(new.iter().filter(|t| *t == "web_fetch").count(), 1);
-        assert!(changes.iter().any(|c| c.contains("dropped duplicate")), "{changes:?}");
+        assert!(
+            changes.iter().any(|c| c.contains("dropped duplicate")),
+            "{changes:?}"
+        );
     }
 
     #[tokio::test]
@@ -1435,13 +1599,19 @@ mod tests {
     async fn web_fetch_url_refuses_local_and_both_args() {
         let dir = tmpdir("wsu");
         let reg = Registry::new(dir.path.clone(), &["web_fetch".into()]);
-        let o = reg.run("web_fetch", &json!({"url":"http://127.0.0.1:1/"})).await;
+        let o = reg
+            .run("web_fetch", &json!({"url":"http://127.0.0.1:1/"}))
+            .await;
         assert!(!o.ok && o.output.contains("non-public"), "{}", o.output);
-        let o = reg.run("web_fetch", &json!({"url":"http://localhost/"})).await;
+        let o = reg
+            .run("web_fetch", &json!({"url":"http://localhost/"}))
+            .await;
         assert!(!o.ok && o.output.contains("non-public"), "{}", o.output);
         let o = reg.run("web_fetch", &json!({"url":"ftp://x/"})).await;
         assert!(!o.ok && o.output.contains("only http"), "{}", o.output);
-        let o = reg.run("web_fetch", &json!({"url":"https://a.com","query":"x"})).await;
+        let o = reg
+            .run("web_fetch", &json!({"url":"https://a.com","query":"x"}))
+            .await;
         assert!(!o.ok && o.output.contains("exactly one"), "{}", o.output);
     }
 
@@ -1450,7 +1620,10 @@ mod tests {
         let dir = tmpdir("wsc");
         let reg = Registry::new(dir.path.clone(), &["web_fetch".into()]);
         // 404 from httpbin's canonical error endpoint; must surface as an HTTP error, not a body
-        let e = reg.curl_get("https://httpbingo.org/status/404").await.unwrap_err();
+        let e = reg
+            .curl_get("https://httpbingo.org/status/404")
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("HTTP 404"), "{e:#}");
     }
 
@@ -1489,12 +1662,18 @@ mod tests {
 
         let snap = snapshot_mtimes(&dir);
         assert!(snap.contains_key(&dir.join("src/a.rs")), "rs file captured");
-        assert!(!snap.contains_key(&dir.join("notes.txt")), "non-source skipped");
+        assert!(
+            !snap.contains_key(&dir.join("notes.txt")),
+            "non-source skipped"
+        );
         assert!(
             !snap.keys().any(|p| p.starts_with(dir.join("target"))),
             "target/ skipped"
         );
-        assert!(!snap.contains_key(&dir.join("vendor/x/v.go")), "vendor/ skipped");
+        assert!(
+            !snap.contains_key(&dir.join("vendor/x/v.go")),
+            "vendor/ skipped"
+        );
 
         // Modify the file: a fresh snapshot must differ (mtime changed or file replaced).
         std::fs::write(dir.join("src/a.rs"), "fn main() { let x = 1; }").unwrap();
@@ -1512,13 +1691,12 @@ mod tests {
         // Regression for the sed/edit-outside-tools gap: a bash command that rewrites a .rs
         // file must notify the LSP manager even though no write/edit tool ran. Uses the same
         // fake python server as tests/test_lsp.rs (pushes one diagnostic per didOpen).
-        let py = std::env::var_os("PATH")
-            .and_then(|paths| {
-                ["python3", "python"]
-                    .iter()
-                    .flat_map(|name| std::env::split_paths(&paths).map(move |d| d.join(name)))
-                    .find(|p| p.is_file())
-            });
+        let py = std::env::var_os("PATH").and_then(|paths| {
+            ["python3", "python"]
+                .iter()
+                .flat_map(|name| std::env::split_paths(&paths).map(move |d| d.join(name)))
+                .find(|p| p.is_file())
+        });
         let Some(py) = py else {
             eprintln!("skipping bash_edits_reach_the_language_server: no python3");
             return;
@@ -1578,7 +1756,10 @@ while True:
                 args: vec![script.to_string_lossy().into_owned()],
             },
         );
-        let cfg = crate::config::LspConfig { enabled: true, commands: cmds };
+        let cfg = crate::config::LspConfig {
+            enabled: true,
+            commands: cmds,
+        };
         let mgr = std::sync::Arc::new(crate::lsp::LspManager::new(cfg, dir.clone()));
 
         // Registry wired to the manager (same construction the TUI uses).
@@ -1600,12 +1781,21 @@ while True:
         let mut started = false;
         for _ in 0..50 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            if mgr.status().await.iter().any(|(_n, alive, e, _w)| *alive && (*e + _w) >= 1) {
+            if mgr
+                .status()
+                .await
+                .iter()
+                .any(|(_n, alive, e, _w)| *alive && (*e + _w) >= 1)
+            {
                 started = true;
                 break;
             }
         }
-        assert!(started, "fake server never reported after write tool: {:?}", mgr.status().await);
+        assert!(
+            started,
+            "fake server never reported after write tool: {:?}",
+            mgr.status().await
+        );
 
         // Now edit the SAME file via bash (redirect) with DIFFERENT content — no write/edit
         // tool involved. Size changes too, so the stamp comparison is unambiguous.
@@ -1650,13 +1840,12 @@ while True:
         // Regression for the sed/edit-outside-tools gap: a bash command that rewrites a .rs
         // file must notify the LSP manager even though no write/edit tool ran. Uses the same
         // fake python server as tests/test_lsp.rs (pushes one diagnostic per didOpen).
-        let py = std::env::var_os("PATH")
-            .and_then(|paths| {
-                ["python3", "python"]
-                    .iter()
-                    .flat_map(|name| std::env::split_paths(&paths).map(move |d| d.join(name)))
-                    .find(|p| p.is_file())
-            });
+        let py = std::env::var_os("PATH").and_then(|paths| {
+            ["python3", "python"]
+                .iter()
+                .flat_map(|name| std::env::split_paths(&paths).map(move |d| d.join(name)))
+                .find(|p| p.is_file())
+        });
         let Some(py) = py else {
             eprintln!("skipping deleted_files_clear_language_server_diagnostics: no python3");
             return;
@@ -1716,7 +1905,10 @@ while True:
                 args: vec![script.to_string_lossy().into_owned()],
             },
         );
-        let cfg = crate::config::LspConfig { enabled: true, commands: cmds };
+        let cfg = crate::config::LspConfig {
+            enabled: true,
+            commands: cmds,
+        };
         let mgr = std::sync::Arc::new(crate::lsp::LspManager::new(cfg, dir.clone()));
 
         // Registry wired to the manager (same construction the TUI uses).
@@ -1738,16 +1930,28 @@ while True:
         let mut started = false;
         for _ in 0..50 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            if mgr.status().await.iter().any(|(_n, alive, e, _w)| *alive && (*e + _w) >= 1) {
+            if mgr
+                .status()
+                .await
+                .iter()
+                .any(|(_n, alive, e, _w)| *alive && (*e + _w) >= 1)
+            {
                 started = true;
                 break;
             }
         }
-        assert!(started, "fake server never reported after write tool: {:?}", mgr.status().await);
+        assert!(
+            started,
+            "fake server never reported after write tool: {:?}",
+            mgr.status().await
+        );
 
         // Delete the file via bash: its diagnostics must leave the sidebar counts.
         let out = reg
-            .run("bash", &serde_json::json!({ "command": format!("rm {}", f.display()) }))
+            .run(
+                "bash",
+                &serde_json::json!({ "command": format!("rm {}", f.display()) }),
+            )
             .await;
         assert!(out.ok, "bash call failed: {}", out.output);
         for _ in 0..50 {
@@ -1782,8 +1986,14 @@ while True:
         });
         let snap = reg.snapshot_blocking().await;
         ticker.abort();
-        assert!(snap.contains_key(&dir.join("a.rs")), "snapshot sees the source file");
-        assert!(ticks.load(std::sync::atomic::Ordering::Relaxed) > 0, "the runtime kept running");
+        assert!(
+            snap.contains_key(&dir.join("a.rs")),
+            "snapshot sees the source file"
+        );
+        assert!(
+            ticks.load(std::sync::atomic::Ordering::Relaxed) > 0,
+            "the runtime kept running"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1794,26 +2004,43 @@ while True:
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let reg = Registry::new(dir.clone(), &[]);
-        let out = reg.run("bash", &serde_json::json!({ "command": "echo hi" })).await;
+        let out = reg
+            .run("bash", &serde_json::json!({ "command": "echo hi" }))
+            .await;
         assert!(out.ok, "bash failed: {}", out.output);
-        assert!(out.lsp_before.is_none(), "no snapshot without an LSP manager");
+        assert!(
+            out.lsp_before.is_none(),
+            "no snapshot without an LSP manager"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
     fn diag(line: u64, col: u64, message: &str) -> crate::lsp::Diag {
-        crate::lsp::Diag { line, col, severity: 1, message: message.to_string() }
+        crate::lsp::Diag {
+            line,
+            col,
+            severity: 1,
+            message: message.to_string(),
+        }
     }
 
     #[test]
     fn lsp_errors_are_listed_one_per_line_and_capped() {
         assert_eq!(format_lsp_errors("a.go", &[]), None);
 
-        let one = format_lsp_errors("a.go", &[diag(268, 9, "no new variables\nsecond line")]).unwrap();
-        assert_eq!(one, "language server: 1 error(s) in a.go\n  a.go:268:9: no new variables");
+        let one =
+            format_lsp_errors("a.go", &[diag(268, 9, "no new variables\nsecond line")]).unwrap();
+        assert_eq!(
+            one,
+            "language server: 1 error(s) in a.go\n  a.go:268:9: no new variables"
+        );
 
         let many: Vec<_> = (1..=13).map(|n| diag(n, 1, "boom")).collect();
         let text = format_lsp_errors("a.go", &many).unwrap();
-        assert!(text.starts_with("language server: 13 error(s) in a.go"), "{text}");
+        assert!(
+            text.starts_with("language server: 13 error(s) in a.go"),
+            "{text}"
+        );
         assert_eq!(text.matches("a.go:").count(), LSP_REPORT_MAX, "{text}");
         assert!(text.ends_with("… and 3 more"), "{text}");
     }
@@ -1895,7 +2122,10 @@ while True:
                 args: vec![script.to_string_lossy().into_owned()],
             },
         );
-        let cfg = crate::config::LspConfig { enabled: true, commands: cmds };
+        let cfg = crate::config::LspConfig {
+            enabled: true,
+            commands: cmds,
+        };
         let mgr = std::sync::Arc::new(crate::lsp::LspManager::new(cfg, dir.clone()));
         let mut reg = Registry::new(dir.clone(), &[]);
         reg.set_lsp(Some(mgr.clone()));
@@ -1913,26 +2143,59 @@ while True:
 
         // A write with a mistake: the model is told, with line and column, in the same result.
         let w = reg
-            .run("write", &json!({ "path": path, "content": "fn main() {}\nlet x = BAD;\n" }))
+            .run(
+                "write",
+                &json!({ "path": path, "content": "fn main() {}\nlet x = BAD;\n" }),
+            )
             .await;
         assert!(w.ok, "{}", w.output);
-        assert!(w.output.contains("language server: 1 error(s)"), "{}", w.output);
-        assert!(w.output.contains(&format!("{path}:2:9: bad thing")), "{}", w.output);
-        assert!(!w.output.contains("just a warning"), "warnings are not reported: {}", w.output);
-        assert!(!w.output.contains("more detail"), "one line per error: {}", w.output);
+        assert!(
+            w.output.contains("language server: 1 error(s)"),
+            "{}",
+            w.output
+        );
+        assert!(
+            w.output.contains(&format!("{path}:2:9: bad thing")),
+            "{}",
+            w.output
+        );
+        assert!(
+            !w.output.contains("just a warning"),
+            "warnings are not reported: {}",
+            w.output
+        );
+        assert!(
+            !w.output.contains("more detail"),
+            "one line per error: {}",
+            w.output
+        );
 
         // An edit that fixes it: the next result carries no error, not the stale one.
         let e = reg
-            .run("edit", &json!({ "path": path, "old_string": "BAD", "new_string": "1" }))
+            .run(
+                "edit",
+                &json!({ "path": path, "old_string": "BAD", "new_string": "1" }),
+            )
             .await;
         assert!(e.ok, "{}", e.output);
-        assert!(!e.output.contains("language server"), "stale error after the fix: {}", e.output);
+        assert!(
+            !e.output.contains("language server"),
+            "stale error after the fix: {}",
+            e.output
+        );
 
         // An edit that breaks it again.
         let e = reg
-            .run("edit", &json!({ "path": path, "old_string": "fn main() {}", "new_string": "BAD() {}" }))
+            .run(
+                "edit",
+                &json!({ "path": path, "old_string": "fn main() {}", "new_string": "BAD() {}" }),
+            )
             .await;
-        assert!(e.output.contains(&format!("{path}:1:1: bad thing")), "{}", e.output);
+        assert!(
+            e.output.contains(&format!("{path}:1:1: bad thing")),
+            "{}",
+            e.output
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1947,7 +2210,10 @@ while True:
 
         // old_string not found: the tool's own error stands, with nothing appended.
         let e = reg
-            .run("edit", &json!({ "path": f.to_str().unwrap(), "old_string": "BAD", "new_string": "x" }))
+            .run(
+                "edit",
+                &json!({ "path": f.to_str().unwrap(), "old_string": "BAD", "new_string": "x" }),
+            )
             .await;
         assert!(!e.ok);
         assert!(!e.output.contains("language server"), "{}", e.output);
@@ -1955,7 +2221,10 @@ while True:
         // .txt has no configured server: output is exactly what it was before this feature.
         let t = dir.join("notes.txt");
         let w = reg
-            .run("write", &json!({ "path": t.to_str().unwrap(), "content": "BAD\n" }))
+            .run(
+                "write",
+                &json!({ "path": t.to_str().unwrap(), "content": "BAD\n" }),
+            )
             .await;
         assert!(w.ok);
         assert!(!w.output.contains("language server"), "{}", w.output);
@@ -1972,11 +2241,19 @@ while True:
         std::fs::write(&f, "let x = BAD;\n").unwrap();
 
         let started = std::time::Instant::now();
-        let errors = mgr.file_changed_report(&f, Duration::from_millis(400)).await;
+        let errors = mgr
+            .file_changed_report(&f, Duration::from_millis(400))
+            .await;
         let took = started.elapsed();
         assert!(errors.is_empty(), "{errors:?}");
-        assert!(took >= Duration::from_millis(400), "returned before the wait: {took:?}");
-        assert!(took < Duration::from_secs(3), "waited far past the limit: {took:?}");
+        assert!(
+            took >= Duration::from_millis(400),
+            "returned before the wait: {took:?}"
+        );
+        assert!(
+            took < Duration::from_secs(3),
+            "waited far past the limit: {took:?}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }
