@@ -166,8 +166,8 @@ mod tests {
     #[test]
     fn settings_hint_follows_the_selected_row() {
         let hint = |sel| page_text(sel).iter().rev().nth(1).unwrap().trim().to_string();
-        assert!(hint(crate::tui::F_THRESHOLD).contains("75%"), "{}", hint(crate::tui::F_THRESHOLD));
-        assert!(hint(crate::tui::F_AUTO_COMPACT).contains("toggles"));
+        assert!(hint(crate::tui::settings::F_THRESHOLD).contains("75%"), "{}", hint(crate::tui::settings::F_THRESHOLD));
+        assert!(hint(crate::tui::settings::F_AUTO_COMPACT).contains("toggles"));
         assert!(hint(crate::tui::PROMPT_ROW).contains("prompt editor"));
         assert_eq!(crate::tui::SETTINGS_HINTS.len(), SETTINGS_FIELDS.len());
         assert_eq!(crate::tui::SETTINGS_SECTIONS.len(), SETTINGS_FIELDS.len());

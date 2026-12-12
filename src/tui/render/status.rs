@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn the_spinner_is_driven_by_the_clock() {
-        use crate::tui::spinner_at;
+        use crate::tui::app::spinner_at;
         assert_eq!(spinner_at(0), spinner_at(99));
         assert_ne!(spinner_at(0), spinner_at(100));
         assert_eq!(spinner_at(0), spinner_at(1000), "ten frames, then around");

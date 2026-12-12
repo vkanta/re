@@ -292,3 +292,161 @@ impl Editor {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ed(lines: Vec<String>, row: usize, col: usize) -> Editor {
+        Editor { lines, row, col }
+    }
+
+    #[test]
+    fn word_motions_skip_spaces_then_words() {
+        let mut e = ed(vec!["foo  bar baz".into()], 0, 12);
+        e.word_left();
+        assert_eq!(e.col, 9);
+        e.word_left();
+        assert_eq!(e.col, 5);
+        e.word_right();
+        assert_eq!(e.col, 8);
+        e.word_right();
+        e.word_right();
+        assert_eq!(e.col, 12, "stays at the end of the last line");
+    }
+
+    #[test]
+    fn word_left_and_right_cross_line_boundaries() {
+        let mut e = ed(vec!["ab".into(), "cd".into()], 1, 0);
+        e.word_left();
+        assert_eq!((e.row, e.col), (0, 2));
+        e.word_right();
+        assert_eq!((e.row, e.col), (1, 0));
+    }
+
+    #[test]
+    fn kill_and_delete_word_edit_in_place() {
+        let mut e = ed(vec!["one two three".into()], 0, 7);
+        e.delete_word_back();
+        assert_eq!((e.lines[0].as_str(), e.col), ("one  three", 4));
+        e.kill_to_end();
+        assert_eq!(e.lines[0], "one ");
+        e.kill_to_start();
+        assert_eq!((e.lines[0].as_str(), e.col), ("", 0));
+    }
+
+    #[test]
+    fn kill_to_end_joins_next_line_at_eol_and_word_delete_joins_at_bol() {
+        let mut e = ed(vec!["ab".into(), "cd".into()], 0, 2);
+        e.kill_to_end();
+        assert_eq!(e.lines, ["abcd"]);
+        let mut e = ed(vec!["ab".into(), "cd".into()], 1, 0);
+        e.delete_word_back();
+        assert_eq!(
+            (e.lines.clone(), e.row, e.col),
+            (vec!["abcd".to_string()], 0, 2)
+        );
+    }
+
+    #[test]
+    fn editing_handles_multibyte_text() {
+        let mut e = ed(vec!["héllo wörld".into()], 0, 11);
+        e.delete_word_back();
+        assert_eq!(e.lines[0], "héllo ");
+        e.kill_to_start();
+        assert_eq!(e.lines[0], "");
+    }
+
+    #[test]
+    fn alt_d_deletes_the_next_word() {
+        let mut e = ed(vec!["foo bar".into()], 0, 0);
+        let to = e.word_right_target();
+        e.delete_to(to);
+        assert_eq!(e.lines[0], " bar");
+    }
+
+    #[test]
+    fn set_text_puts_the_caret_at_the_end() {
+        let mut e = Editor::default();
+        e.set_text("a\nbc");
+        assert_eq!((e.lines.len(), e.row, e.col), (2, 1, 2));
+        assert_eq!(e.text(), "a\nbc");
+        assert!(!e.is_empty());
+        e.set_text("");
+        assert!(e.is_empty());
+    }
+
+    #[test]
+    fn last_visual_row_counts_wrapped_rows() {
+        let e = ed(vec!["aaaa bbbb cccc".into(), "x".into()], 0, 0);
+        assert_eq!(e.last_visual_row(0), 1);
+        assert_eq!(e.last_visual_row(9), 2);
+    }
+
+    #[test]
+    fn visual_row_accumulates_across_wrapped_lines() {
+        // "aaaa bbbb cccc" at w=6 → "aaaa ", "bbbb ", "cccc": 3 rows; caret on line 1 → row 3.
+        let e = ed(vec!["aaaa bbbb cccc".into(), "yy".into()], 1, 1);
+        assert_eq!(e.visual_row(6), 3);
+        assert_eq!(e.visual_row(0), 1); // width unknown = logical row
+        // caret on a word that wrapped to the second row
+        let e = ed(vec!["aaaa bbbb cccc".into()], 0, 7);
+        assert_eq!(e.visual_row(6), 1);
+        // caret at the very end sits on the last row (not a phantom extra one)
+        let e = ed(vec!["aaaa bbbb cccc".into()], 0, 14);
+        assert_eq!(e.visual_row(6), 2);
+    }
+
+    #[test]
+    fn wrapped_up_down_round_trip_preserves_display_column() {
+        // rows at w=6: "aaaa " | "bbbb " | "cccc"; start on the 'b' at offset 2 of row 1.
+        let mut e = ed(vec!["aaaa bbbb cccc".into()], 0, 7);
+        e.move_down_folded(6);
+        assert_eq!(e.col, 12, "same display column on the next row");
+        e.move_up_folded(6);
+        assert_eq!(e.col, 7);
+        e.move_up_folded(6);
+        assert_eq!(e.col, 2);
+        e.move_up_folded(6); // already on the first visual row: no-op
+        assert_eq!((e.row, e.col), (0, 2));
+    }
+
+    #[test]
+    fn wrapped_down_never_lands_on_the_next_rows_first_cell() {
+        // far-right column on a non-final row must stay on that row's last char
+        let mut e = ed(vec!["aaaa bbbb cccc".into(), "zzzzzzzzzz".into()], 0, 0);
+        e.col = 4; // the hanging space of row 0
+        e.move_down_folded(6);
+        assert_eq!(
+            (e.row, e.col),
+            (0, 9),
+            "row 1's last char (its hanging space), not row 2's start"
+        );
+        assert_eq!(e.visual_row(6), 1);
+    }
+
+    #[test]
+    fn wrapped_down_crosses_logical_lines_and_clamps_to_short_rows() {
+        let mut e = ed(vec!["abcdef".into(), "xy".into()], 0, 5);
+        e.move_down_folded(50);
+        assert_eq!((e.row, e.col), (1, 2)); // clamped to the shorter line's end
+        e.move_down_folded(50); // last visual row: no-op
+        assert_eq!((e.row, e.col), (1, 2));
+    }
+
+    #[test]
+    fn wrapped_moves_align_wide_glyphs_by_cells() {
+        // row 0 = "日本" (4 cells), row 1 = "語a"; caret after 日 (x = 2) → down lands after 語.
+        let mut e = ed(vec!["日本語a".into()], 0, 1);
+        e.move_down_folded(5);
+        assert_eq!((e.row, e.col), (0, 3));
+    }
+
+    #[test]
+    fn wrapped_moves_fall_back_to_plain_without_width() {
+        let mut e = ed(vec!["abc".into(), "def".into()], 1, 0);
+        e.move_up_folded(0);
+        assert_eq!(e.row, 0);
+        e.move_down_folded(0);
+        assert_eq!(e.row, 1);
+    }
+}

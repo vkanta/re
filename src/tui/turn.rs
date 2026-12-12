@@ -1,0 +1,295 @@
+//! Sending a turn: Enter on the input sends now when idle or queues behind the running turn;
+//! `start_turn` resolves the model, pushes the user block and spawns the agent task. The queue
+//! is a bounded FIFO (`queue::PromptQueue`) with the App-level glue around it.
+
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use crate::agent::{AgentEvent, NoteKind, TurnConfig};
+use crate::llmster::ServerClient;
+use crate::openai::SamplingParams;
+
+use super::app::{App, Block, MsgKind};
+use super::editor::Editor;
+use super::mention;
+use super::models::merge_model_info;
+use super::queue;
+
+/// Enter on the input: send now when idle, otherwise queue (see `enqueue_prompt`).
+pub(crate) async fn send_turn(app: &mut App) {
+    let text = app.input.text().trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    if app.generating || app.compact_pending {
+        enqueue_prompt(app, text);
+        return;
+    }
+    start_turn(app, text, true).await;
+}
+
+/// Queue `text` behind the running turn, or refuse when `PromptQueue::CAP` prompts already wait
+/// (the draft stays in the input so nothing is lost).
+fn enqueue_prompt(app: &mut App, text: String) {
+    match app.queue.push(text) {
+        Ok(_) => {
+            app.input = Editor::default();
+            app.completion.close();
+            if app.queue_full_shown {
+                app.status_msg = None;
+                app.queue_full_shown = false;
+            }
+        }
+        Err(queue::Full) => {
+            app.status_msg = Some((queue_full_message(), MsgKind::Error));
+            app.queue_full_shown = true;
+        }
+    }
+}
+
+fn queue_full_message() -> String {
+    format!(
+        "queue full ({cap}/{cap}): wait until the queued prompts are processed before sending more",
+        cap = super::queue::PromptQueue::CAP
+    )
+}
+
+/// Drop every waiting prompt (cancel / failed turn). They go to the session history so `↑`
+/// still recalls them. Returns how many were dropped.
+pub(crate) fn discard_queue(app: &mut App) -> usize {
+    let dropped = app.queue.take_all();
+    for t in &dropped {
+        app.prompt_history.push_session(t);
+    }
+    dropped.len()
+}
+
+/// "cancelling…" plus a note about prompts that were waiting.
+pub(crate) fn cancelling_message(dropped: usize) -> String {
+    match dropped {
+        0 => "cancelling…".to_string(),
+        n => format!(
+            "cancelling… {n} queued prompt{} discarded (↑ recalls)",
+            if n == 1 { "" } else { "s" }
+        ),
+    }
+}
+
+/// alt+↑: pull the newest queued prompt back into the (empty) input to edit it.
+pub(crate) fn dequeue_last(app: &mut App) {
+    if !app.input.is_empty() {
+        app.status_msg = Some((
+            "clear the input first (ctrl+c), then alt+↑ pulls a queued prompt back".into(),
+            MsgKind::Info,
+        ));
+        return;
+    }
+    if let Some(t) = app.queue.pop_last() {
+        app.input.set_text(&t);
+        app.completion.close();
+    }
+}
+
+/// Start queued prompts, oldest first, while nothing is running. Stops (and discards the rest)
+/// if one cannot be started, since the next would fail the same way.
+pub(crate) async fn drain_queue(app: &mut App) {
+    while !app.generating && !app.compact_pending {
+        let Some(text) = app.queue.pop() else { break };
+        if !start_turn(app, text.clone(), false).await {
+            app.prompt_history.push_session(&text);
+            let n = discard_queue(app);
+            if n > 0 {
+                app.status_msg = Some((
+                    format!(
+                        "{n} more queued prompt{} discarded (↑ recalls)",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    MsgKind::Error,
+                ));
+            }
+            break;
+        }
+    }
+}
+
+/// Run `text` as the next turn (or a local slash command). `from_input`: the text came from the
+/// input box, which is cleared once the turn starts. Returns false when nothing could start
+/// (the draft is then left in the input).
+async fn start_turn(app: &mut App, text: String, from_input: bool) -> bool {
+    if text == "/clear" {
+        return clear_screen(app, from_input);
+    }
+    let Some(model_id) = resolve_turn_model(app).await else {
+        return false;
+    };
+    app.prompt_history.push(&text);
+    let model_text = push_user_block(app, &text, from_input);
+    begin_generation(app);
+    launch_agent_turn(app, model_id, model_text);
+    true
+}
+
+/// `/clear` wipes the visible transcript. The conversation itself stays intact — history and
+/// the session file are untouched, so the model still sees everything from previous turns.
+fn clear_screen(app: &mut App, from_input: bool) -> bool {
+    app.prompt_history.push("/clear");
+    let kept = app.history.len();
+    app.transcript.clear();
+    app.transcript.push(Block::Note(
+        NoteKind::Info,
+        format!("screen cleared · {kept} messages still in context"),
+    ));
+    if from_input {
+        app.input = Editor::default();
+        app.completion.close();
+    }
+    app.scroll = 0;
+    app.at_bottom = true;
+    app.status_msg = None;
+    true
+}
+
+/// Resolve the model for this request (settings may have changed the server). A pinned Copilot
+/// id must survive a dark local server: trust the configured name in that case. Returns None —
+/// with a status message set — when no turn can start.
+async fn resolve_turn_model(app: &mut App) -> Option<String> {
+    let server = ServerClient::new(&app.cfg.server.url, &app.cfg.server.api_token);
+    let (model_id, resolved_info) = match server.resolve_model(&app.cfg.model.name).await {
+        Ok(pair) => pair,
+        Err(e) if app.copilot_ctx.is_some() || !app.cfg.model.name.is_empty() => {
+            tracing::warn!("model resolve failed ({e:#}); trusting configured name");
+            (app.cfg.model.name.clone(), None)
+        }
+        Err(e) => {
+            app.status_msg = Some((format!("model resolve failed: {e:#}"), MsgKind::Error));
+            return None;
+        }
+    };
+    // Fail fast on a pinned Copilot model that can't serve /chat/completions (the API would
+    // 400 mid-turn with "not accessible via the /chat/completions endpoint").
+    if let Some(m) = app.models.iter().find(|m| m.id == model_id) {
+        if m.via_copilot && !m.chat_completions {
+            app.status_msg = Some((
+                format!(
+                    "{} does not support /chat/completions yet — press ctrl+l and pick another model",
+                    m.id
+                ),
+                MsgKind::Error,
+            ));
+            return None;
+        }
+    }
+    app.active_model = Some(model_id.clone());
+    // Keep the sidebar in sync with what resolve picked (pinned model, refresh, etc.). An entry
+    // already listed is *replaced*, not skipped: a reloaded LM Studio instance or updated Copilot
+    // capabilities report a different window than the stale list entry.
+    if let Some(info) = resolved_info {
+        merge_model_info(&mut app.models, info);
+    }
+    Some(model_id)
+}
+
+/// @path mentions: the model gets the files' contents; the transcript shows what was typed.
+/// Returns the text to send; clears the input when the turn came from it.
+fn push_user_block(app: &mut App, text: &str, from_input: bool) -> String {
+    let (model_text, attached) = mention::expand(text, &app.root);
+    app.transcript.push(Block::User(text.to_string()));
+    if let Some(line) = mention::summary(&attached) {
+        app.transcript.push(Block::Footer(line));
+    }
+    if from_input {
+        app.input = Editor::default();
+        app.completion.close();
+    }
+    model_text
+}
+
+fn begin_generation(app: &mut App) {
+    app.turn_errored = false;
+    app.generating = true;
+    app.cancel.store(false, Ordering::Relaxed);
+    app.at_bottom = true;
+    app.status_msg = None;
+    app.turn_start = Some(Instant::now());
+    app.first_token_at = None;
+    app.tokens_this_turn = 0;
+}
+
+/// Snapshot the request config and hand the turn to the agent in a task; the outcome comes back
+/// as `Finished` (or a `Note` + `Finished` when the task fails structurally).
+fn launch_agent_turn(app: &mut App, model_id: String, model_text: String) {
+    let history = std::mem::take(&mut app.history);
+    let fallback_history = history.clone(); // only used if the agent task fails structurally
+    let tx = app.agent_tx.clone();
+    let cancel2 = app.cancel.clone();
+    let agent = app.agent.clone();
+    let cfg_snapshot = TurnConfig {
+        model: model_id,
+        params: SamplingParams {
+            temperature: app.cfg.model.temperature,
+            top_p: app.cfg.model.top_p,
+            top_k: app.cfg.model.top_k,
+            max_tokens: app.cfg.model.max_tokens,
+        },
+        reasoning_effort: app.reasoning_effort,
+        // The renderer assumes the OUTPUT_FORMAT contract; append it to whatever prompt is
+        // configured (default or user-written) so display stays well-formed. The workspace's
+        // AGENTS.md goes between them, read now so an edit applies to this turn.
+        system_prompt: crate::project_notes::system_prompt(
+            &app.cfg.system.prompt,
+            &app.root,
+            crate::config::OUTPUT_FORMAT,
+        ),
+    };
+
+    let tx_task = tx.clone(); // run_turn owns this; the outer tx sends Finished
+    tokio::spawn(async move {
+        match agent
+            .run_turn(history, &model_text, &cfg_snapshot, tx_task, cancel2)
+            .await
+        {
+            Ok((hist, usage, timing)) => {
+                let _ = tx.send(AgentEvent::Finished {
+                    usage,
+                    history: hist,
+                    timing,
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(AgentEvent::Note(NoteKind::Error, format!("{e:#}")));
+                let _ = tx.send(AgentEvent::Finished {
+                    usage: None,
+                    history: fallback_history,
+                    timing: None,
+                });
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_full_message_names_the_cap_and_the_rule() {
+        let m = queue_full_message();
+        assert!(
+            m.contains("3/3") && m.contains("queued prompts are processed"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn cancelling_message_reports_discarded_prompts() {
+        assert_eq!(cancelling_message(0), "cancelling…");
+        assert_eq!(
+            cancelling_message(1),
+            "cancelling… 1 queued prompt discarded (↑ recalls)"
+        );
+        assert_eq!(
+            cancelling_message(3),
+            "cancelling… 3 queued prompts discarded (↑ recalls)"
+        );
+    }
+}
