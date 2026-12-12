@@ -28,7 +28,7 @@ fn the_worktree_and_the_output_dir_are_the_only_write_grants_and_there_is_no_net
         "no network grant of any kind: {text}"
     );
     assert!(
-        text.contains("read_if_present: [\"/usr\", \"/bin\", \"/sbin\", \"/lib\""),
+        text.contains("read_if_present: [\"/usr\", \"/bin\", \"/sbin\", "),
         "{text}"
     );
     assert!(
@@ -184,7 +184,38 @@ async fn zwinger_accepts_the_profile_and_grants_only_the_worktree() {
     assert!(denied.refuses_all(2).is_ok(), "{denied:?}");
     let granted = check(&zw, &path, &rw(&wt)).await.unwrap();
     assert!(granted.refuses_all(2).is_err(), "{granted:?}");
+    // A deny under /etc is accepted and honoured, next to the system's own read grants.
+    s.deny = vec!["/etc/passwd".into()];
+    let dir = base.join("prof2");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = write(&dir, &render(&s).unwrap()).unwrap();
+    let etc = check(&zw, &path, &rw(Path::new("/etc/passwd"))).await;
+    let etc = etc.unwrap();
+    assert!(etc.refuses_all(2).is_ok(), "{etc:?}");
     std::fs::remove_dir_all(&base).ok();
+}
+
+/// No Linux grant covers a place where a deny must hold: Landlock cannot carve one out.
+#[test]
+fn no_linux_grant_covers_etc_or_a_secret_in_it() {
+    let secrets = [
+        "/etc",
+        "/etc/re-worker/key",
+        "/etc/ssl/private",
+        "/etc/shadow",
+    ];
+    for grant in system_read(true) {
+        for secret in secrets {
+            assert!(
+                !Path::new(secret).starts_with(grant),
+                "{grant} covers {secret}"
+            );
+        }
+    }
+    assert!(
+        system_read(true).contains(&"/etc/ssl/certs"),
+        "the CA roots"
+    );
 }
 
 #[test]

@@ -179,14 +179,17 @@ async fn a_confined_worker_edits_its_worktree_and_nothing_else() {
     let Some(zw) = zwinger() else {
         return;
     };
-    let escape = "echo out > ../escaped.txt; echo in > inside.txt; cat ~/.ssh/config";
+    let escape =
+        "echo out > ../escaped.txt; echo in > inside.txt; cat /etc/passwd; cat ~/.ssh/config";
     let (url, seen) = stub(vec![
         call("write", json!({"path": "hello.txt", "content": "hi\n"})),
         call("bash", json!({"command": escape})),
         sse(json!({"content": "done"}), "stop"),
     ])
     .await;
-    let spec = setup("real", zw, url);
+    let mut spec = setup("real", zw, url);
+    // A deny under /etc: the run starts (the pre-flight accepts it) and the file stays shut.
+    spec.secrets = vec!["/etc/passwd".into()];
     let r = run(&spec).await.unwrap();
     assert_eq!(r.status, Status::Done, "{r:?}");
     assert_eq!(r.forwarded, 3, "{r:?}");
@@ -202,6 +205,10 @@ async fn a_confined_worker_edits_its_worktree_and_nothing_else() {
         "the parent fixes the model"
     );
     let tool_result = &bodies[2];
+    assert!(
+        !tool_result.contains("root:"),
+        "/etc/passwd was read: {tool_result}"
+    );
     assert!(
         tool_result.contains("Operation not permitted") || tool_result.contains("No such file"),
         "the bash escape attempt reached the model as a failure: {tool_result}"

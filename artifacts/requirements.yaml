@@ -1003,7 +1003,9 @@ artifacts:
       A worker's zwinger profile shall grant write on its worktree and its output directory
       only, and shall deny read on the token file of every configured provider, under the
       given path and, behind a link, the path it points to. No token value shall reach the
-      worker's environment or arguments.
+      worker's environment or arguments. On Linux the profile shall not grant /etc as a whole,
+      only the files a worker needs there (the loader cache, the time zone, the CA roots), so a
+      deny under /etc can be honoured.
     fields:
       priority: must
       category: constraint

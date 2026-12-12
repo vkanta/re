@@ -281,10 +281,12 @@ artifacts:
       Partial: the rendered profile writes only the worktree, the output directory and
       /dev/null, denies the given secrets, and the task's spec denies every provider's token
       file also behind a link; a planted token value is absent from the worker's environment
-      and arguments. Under a real zwinger only on a host that has it (ignored otherwise).
+      and arguments. No Linux grant covers /etc or a secret in it. Under a real zwinger, a deny on
+      /etc/passwd is accepted and refuses read and write; only on a host that has it (ignored
+      otherwise).
     fields:
       method: automated-test
-      test-name: the_worktree_and_the_output_dir_are_the_only_write_grants_and_there_is_no_network, secrets_are_denied, the_token_file_is_a_secret_the_worker_is_denied, every_providers_token_file_is_denied_also_behind_a_link, the_spawned_worker_sees_only_the_clean_environment, zwinger_accepts_the_profile_and_grants_only_the_worktree
+      test-name: the_worktree_and_the_output_dir_are_the_only_write_grants_and_there_is_no_network, secrets_are_denied, no_linux_grant_covers_etc_or_a_secret_in_it, the_token_file_is_a_secret_the_worker_is_denied, every_providers_token_file_is_denied_also_behind_a_link, the_spawned_worker_sees_only_the_clean_environment, zwinger_accepts_the_profile_and_grants_only_the_worktree
       test-location: src/worker/profile_tests.rs, src/worker/cli_tests.rs, src/worker/run_tests.rs
     links:
       - type: verifies
