@@ -206,7 +206,8 @@ async fn discover_models(cfg: &Config) -> Discovery {
 
     // Copilot: resolve token + endpoint and merge its model list into the picker.
     let mut llm = LlmClient::new(&cfg.server.url, &cfg.server.api_token)
-        .with_stream_idle(std::time::Duration::from_secs(cfg.server.stream_idle_secs));
+        .with_stream_idle(std::time::Duration::from_secs(cfg.server.stream_idle_secs))
+        .with_first_token(std::time::Duration::from_secs(cfg.server.first_token_secs));
     let mut copilot_ctx = None;
     let mut copilot_github_api = None;
     let mut warn = None;

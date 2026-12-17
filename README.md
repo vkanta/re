@@ -517,9 +517,11 @@ hand in the TOML file.
 [server]
 url = "http://192.168.2.227:1234"  # base URL, no /v1 suffix (settings page)
 api_token = ""                    # optional; sent as Bearer when non-empty (settings page)
-# stream_idle_secs = 300          # max seconds a response may stay silent between chunks before
+# stream_idle_secs = 300          # max seconds a response may stay silent *between* chunks before
 #                                 # the stream is treated as stalled (then retried); raise it for
 #                                 # servers that buffer long thinking instead of reasoning deltas
+# first_token_secs = 600          # same, for the wait before the first chunk: prefill scales with
+#                                 # prompt size, so a big agentic context needs more than 300 s
 
 [model]
 name = ""          # empty = auto-detect the loaded model from the server (hand-edited)

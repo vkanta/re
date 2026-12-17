@@ -65,6 +65,28 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A dropped connection no longer throws away the turn's finished work**: history used to roll back
+  to the user message on any failure, so a stream that died on model call #8 discarded every tool
+  round before it — including files already written — while the transcript still showed them, leaving
+  you prompting about work the model could no longer see. It now rolls back only past an *incomplete*
+  round (an assistant message whose tool results never all arrived, which strict servers reject) and
+  the error says what survived: "… 3 tool rounds done and kept; send `continue` to pick up from
+  there". Cancelling mid-turn keeps finished rounds too.
+- **Streams that stop mid-answer are no longer accepted as finished**: a server closing the connection
+  early — context limit reached, worker recycled, proxy timeout — ends an SSE body without `[DONE]`,
+  which looked identical to a completed answer. `EventSource` now reports how a stream ended
+  (`StreamEnd::Done`/`Eof`/`Cancelled`) and a cut-short one takes the retry path instead of committing
+  a half-written reply or a truncated tool call.
+- **Slow prefill is no longer mistaken for a dead stream**: one timeout bounded both the wait for the
+  first chunk and the gaps between chunks, so a large agentic context that took minutes to prefill was
+  killed, retried — re-prefilling the same prompt — and killed again until the turn died. The two waits
+  now have separate budgets: new `[server] first_token_secs` (default 600 s) for prefill, with
+  `stream_idle_secs` (300 s) unchanged for mid-stream silence. Old configs parse as before.
+- **Late drops get more retries**: a call that had already streamed a real answer now gets three tries
+  instead of two (backoff capped at 4 s), since losing most of a long generation to one hiccup costs
+  more than failing to connect — and those late drops are what ended long agentic turns. Every failed
+  model call also logs the context needed to diagnose it: which call in the turn, elapsed time, prompt
+  size and how far the stream got.
 - **tok/s now measures what it claims to**: the decode figure no longer mixes two token units in one
   turn (server `completion_tokens` and streamed-delta counts were being summed together, giving a
   number that was neither). Exact server counts are used when every generating call reported them,

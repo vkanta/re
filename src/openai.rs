@@ -17,6 +17,13 @@ use serde_json::Value;
 /// (`[server] stream_idle_secs`) for servers that buffer long thinking.
 const CHUNK_IDLE: Duration = Duration::from_secs(300);
 
+/// Default wait for the first byte of an answer. Prefill is bounded separately from mid-stream
+/// silence (`CHUNK_IDLE`) because it scales with prompt size: a large agentic context on local
+/// hardware can be silent for minutes while the server computes, and killing that request means
+/// retrying — which re-prefills the same prompt — until the turn dies. Override with
+/// `[server] first_token_secs`.
+const FIRST_TOKEN: Duration = Duration::from_secs(600);
+
 /// How often a blocked chunk read wakes up to re-check the cancel flag, so Esc
 /// takes effect within ~100 ms even when the server sends nothing at all.
 const CANCEL_POLL: Duration = Duration::from_millis(100);
@@ -235,12 +242,45 @@ pub struct EventSource {
     done: bool,
     /// Idle guard for this stream (from [`LlmClient::with_stream_idle`]).
     idle: Duration,
+    /// Guard for the wait before the first byte arrives — prefill, which is a different and much
+    /// longer wait than a gap mid-answer (see `LlmClient::with_first_token`).
+    first_token: Duration,
+    /// Whether any byte has arrived yet, and when the last one did. Stream state rather than
+    /// per-call locals: callers poll `next_event` in a loop, so a guard that reset on every call
+    /// would never fire mid-stream (and would apply the prefill budget to every gap).
+    started: bool,
+    last_byte: Instant,
+    /// How the stream ended, so a caller can tell "the server said it was finished" from "the
+    /// socket went away" — see [`StreamEnd`].
+    end: StreamEnd,
+}
+
+/// Why an SSE stream stopped. `[DONE]`, a bare EOF and Esc all surface to `next_event` as the same
+/// `Ok(None)`, but they mean very different things: the first two are the server's verdict on the
+/// answer, the third is the user. A stream that ends at EOF with no `[DONE]` and no finish reason
+/// was cut short — accepting it silently would commit a half-written answer (or a truncated tool
+/// call) as if the model had finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StreamEnd {
+    /// The server sent `data: [DONE]`.
+    Done,
+    /// The body ended without `[DONE]` — connection closed early, or a server that omits the marker.
+    Eof,
+    /// Cancellation was observed; the request is being dropped.
+    Cancelled,
+    /// Nothing has ended it yet (or it never got that far).
+    #[default]
+    Open,
 }
 
 impl EventSource {
+    /// How this stream ended (see [`StreamEnd`]); meaningful once `next_event` has returned `None`.
+    pub fn end(&self) -> StreamEnd {
+        self.end
+    }
+
     /// Next parsed event, or `None` when the stream ended (`[DONE]`, EOF, or cancel).
     pub async fn next_event(&mut self, cancel: &AtomicBool) -> Result<Option<ChunkEvent>> {
-        let mut last_data = Instant::now();
         loop {
             if let Some(ev) = self.pending.pop_front() {
                 return Ok(Some(ev));
@@ -249,6 +289,7 @@ impl EventSource {
                 return Ok(None); // [DONE]/EOF and every parsed event has been delivered
             }
             if cancel.load(Ordering::Relaxed) {
+                self.end = StreamEnd::Cancelled;
                 return Ok(None); // body dropped → request aborted server-side
             }
             let chunk = tokio::select! {
@@ -264,38 +305,58 @@ impl EventSource {
                     None => {
                         // body finished (server may omit [DONE]) — drain pending first
                         self.done = true;
+                        if self.end == StreamEnd::Open {
+                            self.end = StreamEnd::Eof;
+                        }
                         continue;
                     }
                 },
                 _ = tokio::time::sleep(CANCEL_POLL) => {
                     if cancel.load(Ordering::Relaxed) {
+                        self.end = StreamEnd::Cancelled;
                         return Ok(None);
                     }
-                    if last_data.elapsed() > self.idle {
+                    // Before the first byte this is prefill: the server has the whole prompt and
+                    // is computing, so it gets its own (longer) budget. After that, silence means a
+                    // stalled generation.
+                    let guard = if self.started { self.idle } else { self.first_token };
+                    if self.last_byte.elapsed() > guard {
+                        let what = if self.started { "stalled" } else { "no first token" };
                         return Err(anyhow!(
-                            "server stalled (no data for {}s)",
-                            self.idle.as_secs()
+                            "server {what} (no data for {}s)",
+                            guard.as_secs()
                         ));
                     }
                     continue; // no data yet — re-check cancel on next tick
                 }
             };
-            last_data = Instant::now();
-            self.buf.push_str(&String::from_utf8_lossy(&chunk));
+            self.last_byte = Instant::now();
+            self.started = true;
+            self.absorb(&chunk)?;
+        }
+    }
 
-            while let Some(nl) = self.buf.find('\n') {
-                let line: String = self.buf.drain(..=nl).collect();
-                if sse_line_is_done(line.trim_end_matches(['\r', '\n'])) {
-                    // [DONE] — stop parsing this buffer; pending events still drain first
-                    self.done = true;
-                    break;
+    /// Append one read to the buffer and parse every complete SSE line in it. Stops at `[DONE]`
+    /// (pending events still drain before `None`); comments, separators and other event fields
+    /// yield nothing. A chunk that is not valid JSON fails the stream — silently skipping it would
+    /// hide a truncated tool-call payload behind an answer that looks complete.
+    fn absorb(&mut self, chunk: &[u8]) -> Result<()> {
+        self.buf.push_str(&String::from_utf8_lossy(chunk));
+        while let Some(nl) = self.buf.find('\n') {
+            let line: String = self.buf.drain(..=nl).collect();
+            if sse_line_is_done(line.trim_end_matches(['\r', '\n'])) {
+                // [DONE] — stop parsing this buffer; pending events still drain first
+                self.done = true;
+                if self.end == StreamEnd::Open {
+                    self.end = StreamEnd::Done;
                 }
-                // comments / separators / other event fields yield None
-                if let Some(data) = sse_data_payload(line.trim_end_matches(['\r', '\n']))? {
-                    self.pending.extend(parse_chunk(&data)?);
-                }
+                break;
+            }
+            if let Some(data) = sse_data_payload(line.trim_end_matches(['\r', '\n']))? {
+                self.pending.extend(parse_chunk(&data)?);
             }
         }
+        Ok(())
     }
 }
 
@@ -317,6 +378,8 @@ pub struct LlmClient {
     copilot_backend: Option<CopilotBackend>,
     /// SSE idle guard applied to every stream from this client (see `with_stream_idle`).
     stream_idle: Duration,
+    /// Guard for prefill silence on every stream from this client (`with_first_token`).
+    first_token: Duration,
 }
 
 /// Copilot endpoint details kept alongside a local-server client so one LlmClient can serve
@@ -369,7 +432,16 @@ impl LlmClient {
             minimal_params: false,
             copilot_backend: None,
             stream_idle: CHUNK_IDLE,
+            first_token: FIRST_TOKEN,
         }
+    }
+
+    /// Override the prefill guard (`[server] first_token_secs`): how long a request may go without
+    /// its first byte before it is failed as stalled. Longer than [`with_stream_idle`]'s by default
+    /// because prefill scales with prompt size while mid-stream gaps do not. Clamped to >= 1 s.
+    pub fn with_first_token(mut self, d: Duration) -> Self {
+        self.first_token = d.max(Duration::from_secs(1));
+        self
     }
 
     /// Override the SSE idle guard (`[server] stream_idle_secs`): how long a streaming
@@ -497,6 +569,10 @@ impl LlmClient {
             pending: VecDeque::new(),
             done: false,
             idle: self.stream_idle,
+            first_token: self.first_token,
+            started: false,
+            last_byte: Instant::now(),
+            end: StreamEnd::Open,
         })
     }
 }
@@ -880,6 +956,10 @@ mod tests {
             pending: VecDeque::new(),
             done: false,
             idle: CHUNK_IDLE,
+            first_token: FIRST_TOKEN,
+            started: false,
+            last_byte: Instant::now(),
+            end: StreamEnd::Open,
         };
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
 
@@ -892,6 +972,49 @@ mod tests {
             ChunkEvent::Done { .. }
         ));
         assert!(src.next_event(&cancel).await.unwrap().is_none());
+        assert_eq!(src.end(), StreamEnd::Done);
+    }
+
+    /// The three ways a stream stops must stay distinguishable: `[DONE]` is the server's verdict,
+    /// a bare EOF means it was cut short, and Esc is the user. `run_turn` retries the second and
+    /// accepts neither of the others blindly — see the `StreamEnd` docs.
+    #[tokio::test]
+    async fn how_a_stream_ends_is_reported() {
+        let source = |payload: &'static str| {
+            futures_util::stream::iter(vec![Ok::<_, reqwest::Error>(bytes::Bytes::from(payload))])
+                .boxed()
+        };
+        let src = |body| EventSource {
+            body,
+            buf: String::new(),
+            pending: VecDeque::new(),
+            done: false,
+            idle: CHUNK_IDLE,
+            first_token: FIRST_TOKEN,
+            started: false,
+            last_byte: Instant::now(),
+            end: StreamEnd::Open,
+        };
+
+        // [DONE] present → Done
+        let mut done = src(source("data: [DONE]\n\n"));
+        assert!(done.next_event(&AtomicBool::new(false)).await.unwrap().is_none());
+        assert_eq!(done.end(), StreamEnd::Done);
+
+        // body ends with no marker → Eof (a truncated answer, not a finished one)
+        let mut eof = src(source("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"));
+        assert!(eof.next_event(&AtomicBool::new(false)).await.unwrap().is_some());
+        assert!(eof.next_event(&AtomicBool::new(false)).await.unwrap().is_none());
+        assert_eq!(eof.end(), StreamEnd::Eof);
+
+        // cancel seen before any data → Cancelled, and the buffered events still drain first
+        let flag = AtomicBool::new(true);
+        let mut cancelled = src(source(""));
+        assert!(cancelled.next_event(&flag).await.unwrap().is_none());
+        assert_eq!(cancelled.end(), StreamEnd::Cancelled);
+
+        // nothing has happened yet → Open
+        assert_eq!(StreamEnd::default(), StreamEnd::Open);
     }
 
     /// Live regression for "thinking never shows up": drives the real client against llmster
@@ -1033,26 +1156,23 @@ mod tests {
         );
     }
 
-    /// `[server] stream_idle_secs` plumbing: a short idle makes a server that goes silent
-    /// *after the headers* fail fast with the stall error instead of waiting out the 300 s
-    /// default. (The guard covers inter-chunk silence; pre-header waits are connect/HTTP.)
-    #[tokio::test]
-    async fn a_silent_server_fails_after_the_configured_idle() {
+    /// A server that sends `head` and then keeps the body open without sending anything else.
+    /// Drives the real client with both guards configurable, so a test can say which one fired.
+    async fn silent_after(head: &'static [u8], idle_ms: u64, first_token_ms: u64) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 4096];
-            let _ = sock.read(&mut buf).await;
-            // Headers only — then silence. No Content-Length → the body stays open.
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
-                .await;
+            let _ = sock.read(&mut buf).await; // the request itself
+            let _ = sock.write_all(head).await;
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         });
+
         let client = LlmClient::new(&format!("http://{addr}"), "")
-            .with_stream_idle(std::time::Duration::from_millis(1100));
+            .with_stream_idle(std::time::Duration::from_millis(idle_ms))
+            .with_first_token(std::time::Duration::from_millis(first_token_ms));
         let params = SamplingParams {
             temperature: 0.2,
             top_p: 0.9,
@@ -1060,22 +1180,47 @@ mod tests {
             max_tokens: None,
         };
         let mut src = client
-            .chat_stream(
-                "m",
-                &[json!({"role":"user","content":"x"})],
-                &[],
-                &params,
-                None,
-            )
+            .chat_stream("m", &[json!({"role":"user","content":"x"})], &[], &params, None)
             .await
             .expect("chat_stream");
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let started = std::time::Instant::now();
-        let err = src.next_event(&cancel).await.unwrap_err();
-        assert!(format!("{err:#}").contains("server stalled"), "{err:#}");
+        // Drain whatever arrived, then wait for a guard to fire (the first event may be a chunk).
+        let err = loop {
+            match src.next_event(&cancel).await {
+                Ok(Some(_)) => continue,
+                Ok(None) => panic!("the stream ended instead of stalling"),
+                Err(e) => break e,
+            }
+        };
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
-            "must fail on the guard, not hang"
+            "must fail on a guard, not hang: {:?}",
+            started.elapsed()
         );
+        format!("{err:#}")
+    }
+
+    /// Headers only — prefill that never produces a first token.
+    const HEADERS_ONLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+    /// One chunk, then silence: the body stays open (no Content-Length) and nothing more arrives.
+    const ONE_CHUNK_THEN_SILENCE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+
+    /// `[server] stream_idle_secs`: silence *after* a chunk arrived is a stalled generation.
+    #[tokio::test]
+    async fn a_silent_server_fails_after_the_configured_idle() {
+        // The prefill guard is long here, so only the inter-chunk one can fire.
+        let text = silent_after(ONE_CHUNK_THEN_SILENCE, 1_100, 60_000).await;
+        assert!(text.contains("server stalled"), "{text}");
+    }
+
+    /// `[server] first_token_secs` is a *separate* guard: headers sent and then silence during
+    /// prefill fails on the first-token budget even though `stream_idle_secs` is much larger.
+    /// Sharing one constant is what made a slow prefill look like a dead stream — killed, retried
+    /// (re-prefilling the same prompt), killed again until the turn died.
+    #[tokio::test]
+    async fn prefill_has_its_own_guard() {
+        let text = silent_after(HEADERS_ONLY, 60_000, 1_100).await;
+        assert!(text.contains("no first token"), "{text}");
     }
 }

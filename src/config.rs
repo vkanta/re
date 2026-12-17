@@ -247,6 +247,12 @@ pub struct ServerConfig {
     /// generation — raise this there rather than eating false "server stalled" failures.
     /// Default 300.
     pub stream_idle_secs: u64,
+    /// Max seconds to wait for the *first* chunk of an answer. Prefill is a different wait from
+    /// mid-stream silence: the server has read the whole prompt and is computing, with nothing to
+    /// send, and on a large agentic context that takes minutes on local hardware. Bounding it by
+    /// `stream_idle_secs` too means a slow prefill is killed, retried — which re-prefills the same
+    /// prompt — and killed again until the turn dies. Default 600.
+    pub first_token_secs: u64,
 }
 
 impl Default for ServerConfig {
@@ -255,6 +261,7 @@ impl Default for ServerConfig {
             url: DEFAULT_SERVER_URL.into(),
             api_token: String::new(),
             stream_idle_secs: 300,
+            first_token_secs: 600,
         }
     }
 }
@@ -524,6 +531,21 @@ mod tests {
         let c: Config =
             toml::from_str("[server]\nurl = \"http://a:1\"\nstream_idle_secs = 900\n").unwrap();
         assert_eq!(c.server.stream_idle_secs, 900);
+    }
+
+    #[test]
+    fn first_token_secs_defaults_and_overrides() {
+        // Old configs without the key keep the longer prefill default …
+        let c: Config = toml::from_str("[server]\nurl = \"http://a:1\"\n").unwrap();
+        assert_eq!(c.server.first_token_secs, 600);
+        assert_eq!(c.server.stream_idle_secs, 300);
+        // … and a partial [server] table fills both from the override or the default.
+        let c: Config = toml::from_str(
+            "[server]\nurl = \"http://a:1\"\nfirst_token_secs = 900\nstream_idle_secs = 60\n",
+        )
+        .unwrap();
+        assert_eq!(c.server.first_token_secs, 900);
+        assert_eq!(c.server.stream_idle_secs, 60);
     }
 
     #[test]

@@ -79,8 +79,10 @@ via `spawn_blocking`; `bash` is async-native with a per-call timeout (default 60
 [server]
 url = "http://192.168.2.27:1234"   # llmster base URL, no /v1 suffix
 api_token = ""                     # optional Bearer token
-# stream_idle_secs = 300           # max silence between SSE chunks before a stream is failed
+# stream_idle_secs = 300           # max silence *between* SSE chunks before a stream is failed
 #                                  # (then retried); raise for servers that buffer long thinking
+# first_token_secs = 600           # same guard for the wait before the first chunk — prefill scales
+#                                  # with prompt size, so it gets its own (longer) budget
 
 [model]
 name = ""          # empty = auto-detect active model each start
@@ -379,14 +381,25 @@ is opt-in: each pause sends the typed text and recent conversation to the config
   config editing and tool browsing; first send retries discovery. `re probe` gives a
   non-TUI diagnostic (exit code 0/1).
 - Mid-stream HTTP/SSE failure → the request is retried automatically while attempts remain
-  (up to 2 retries, 1 s/2 s backoff, announced as an info line; Esc interrupts the wait):
-  transport-level connect/send failures and stream drops alike. A drop after tokens were
-  already shown sends `AgentEvent::StreamReset` first — the UI removes the partial
-  assistant/thinking blocks so the retry's fresh text never duplicates them; nothing is
-  committed to history until a stream completes, so restarting is always safe. HTTP status
-  verdicts (4xx/5xx) are never re-sent. When the budget runs out the failure ends the turn:
-  `Note(error)` appended, agent task ends, input unlocks. Chunk silence itself is bounded by
-  `[server] stream_idle_secs` (default 300 s).
+  (2 retries for a call that produced nothing, 3 when it had already streamed a real answer —
+  losing most of a long generation to one hiccup costs more than failing to connect; backoff
+  1 s/2 s/4 s capped, announced as an info line, Esc interrupts the wait): transport-level
+  connect/send failures, stream drops and streams that end at EOF with no `[DONE]` and no finish
+  reason alike — the last one is a server closing mid-answer (context limit, recycled worker), not
+  a finished reply. A drop after tokens were already shown sends `AgentEvent::StreamReset` first —
+  the UI removes the partial assistant/thinking blocks so the retry's fresh text never duplicates
+  them; nothing is committed to history until a stream completes, so restarting is always safe.
+  HTTP status verdicts (4xx/5xx) are never re-sent. When the budget runs out the turn ends with
+  `Note(error)` plus one log line naming the model-call number, elapsed time, prompt size and how
+  far the stream got — the context needed to tell a dead server from an oversized prompt. Silence
+  is bounded by two guards: `[server] first_token_secs` (default 600 s) before the first chunk and
+  `[server] stream_idle_secs` (default 300 s) between chunks; sharing one constant made a slow
+  prefill look like a dead stream, retried until the turn died.
+- A failed or cancelled turn keeps what it finished: history rolls back to the last *complete* tool
+  round (assistant tool calls plus all their results), never mid-round — so no dangling call is left
+  for the server to reject, and the rounds already paid for survive. The note says how many were kept
+  ("… 3 tool rounds done and kept; send `continue` to pick up from there"), which matters because a
+  dropped connection used to discard the whole turn's work while the transcript still showed it.
 - Tool errors are returned to the model as tool results with an `error:` prefix (the model
   can self-correct); only *protocol-level* failures abort the turn.
 - Config parse error → CLI prints a clean message and exits non-zero; TUI falls back to
@@ -394,7 +407,8 @@ is opt-in: each pause sends the typed text and recent conversation to the config
 
 ## Testing strategy
 
-Unit: SSE parser (split/multi-line/`[DONE]`, tool-call delta merge incl. split ids), edit
+Unit: SSE parser (split/multi-line/`[DONE]`, tool-call delta merge incl. split ids, the three way
+a stream ends — `[DONE]` vs bare EOF vs cancel — and both stall guards firing independently), edit
 uniqueness semantics, diff stats, config round-trip + defaults for omitted keys
 (unknown fields are rejected via `deny_unknown_fields`; includes a `reasoning_effort`
 parse/round-trip regression), MCP frame codec
@@ -420,7 +434,12 @@ bar, folded thinking, tool-row rendering and the help-overlay completeness check
 unit-tested without a terminal (`TestBackend` for the overlays). Behaviour that crosses the
 event loop (queue draining, cancel discarding the queue, `@path` reaching the model, expand and
 fold keys) was verified in a real PTY against a scripted fake OpenAI server.
-Ignored live tests (run with `cargo test -- --ignored`) drive the real network: web SERP
+The agent loop's failure paths are tested against plain TCP servers that misbehave on cue: a
+server that refuses, one that hangs up mid-body, one that streams a real answer and then dies late
+(the larger retry budget), one that closes cleanly with no `[DONE]` (a truncated answer must not be
+committed) and one that answers with a tool call before going silent — the last proving a failed turn
+keeps its finished rounds instead of rolling them back. Ignored live tests (run with `cargo test --
+--ignored`) drive the real network: web SERP
 fetch through curl and — against a running llmster — that `reasoning_effort: "none"` streams
 no reasoning chunks while `"high"` does.
 E2E: a local mock llmster (SSE chat completions with one scripted tool call) driven through

@@ -131,3 +131,65 @@ architecture. Status markers: [x] done, [ ] open. Resume here if a turn is inter
 - Not started from the omp comparison (decided against for now): TTSR mid-stream rules, DAP
   debugger, browser/SSH/kernel tools, cross-tool config discovery. Next-best candidates if asked:
   plan mode, model roles + fallback chain, git-worktree isolation for subagents.
+
+---
+
+# TODO — connection resilience, round two (mid-stream drops)
+
+Follow-up to the retry work in `88fb952`, prompted by "in the middle of work it loses the connection"
+with `stream failed` on screen. Done 2026-12-12, uncommitted at time of writing — resume here if a turn
+is interrupted.
+
+## Done
+
+- [x] **A — a failed turn keeps what it finished** (`src/agent.rs`)
+  - `run_turn` tracks `safe_len`: just after the user message, then after every *complete* tool round
+    (assistant tool calls plus all their results). Failure/cancel rolls back to it instead of to the
+    user message, so committed rounds — and files they changed — stay in the conversation
+  - never rolls back mid-round: an assistant `tool_calls` message whose results did not all arrive is
+    dropped with the rest (strict servers reject that shape). `run_tool_round` returns "cancelled" for
+    exactly that case; the old `abort` helper is gone
+  - notes say what survived ("… 3 tool rounds done and kept; send `continue` to pick up from there")
+- [x] **B — a stream cut short is not an answer** (`src/openai.rs`, `src/agent.rs`)
+  - `StreamEnd::{Done, Eof, Cancelled, Open}` on `EventSource`; `[DONE]`, bare EOF and Esc used to all
+    surface as the same `Ok(None)`. A stream ending at EOF with no finish reason now fails like a drop
+    (`drain_call`), so a server hitting its context limit or recycling a worker cannot commit a
+    half-written reply or a truncated tool call
+- [x] **C — prefill has its own timeout** (`[server] first_token_secs`, default 600 s)
+  - one constant used to bound both the wait for the first chunk and gaps between chunks, so a slow
+    prefill was killed → retried (re-prefilling the same prompt) → killed until the turn died. Guard
+    state (`started`/`last_byte`) moved onto `EventSource`: per-call locals reset on every poll, which
+    would have applied the prefill budget to every mid-stream gap
+- [x] **D — late drops get more retries + diagnosable failures**
+  - `attempt_budget(deltas)`: 3 tries normally, 4 once an attempt has streamed `LATE_DROP_DELTAS` (32);
+    backoff capped at 4 s (`RETRY_BACKOFF_MAX`) so the larger budget cannot hang a turn for 15 s
+  - one log line per failed call: phase, model-call number in the turn, elapsed, prompt-token estimate,
+    chunks received and generated deltas
+- [x] tests: `StreamEnd` for all three ways a stream ends; both stall guards firing independently;
+      cut-short stream retried and nothing committed; finished rounds kept after a failure (history
+      shape asserted); late drop spends the larger budget; `attempt_budget`/`retry_backoff` units;
+      config default + override for `first_token_secs`
+- [x] docs: DESIGN.md (error-handling section, config sample, testing strategy), README `[server]`,
+      CHANGELOG under Unreleased → Fixed
+
+## Open — deliberate follow-ups
+
+- [ ] `run_turn` is still 199 lines (limit 60; it was 194 before this work). Extracted so far:
+      `drain_call`, `retry_stream`, `lost_link_hint`, `run_tool_round`. The remaining bulk is the
+      `'step` loop's request-building and history bookkeeping — split it when touching it next
+- [ ] A `/continue` command (or keybinding) that re-sends "continue" now that a failed turn keeps its
+      rounds. The note tells users to type it; automating it is a small addition to the slash-command
+      table, not done because the manual path already works
+- [ ] Consider triggering auto-compaction when a failure lands on an oversized prompt (the log line
+      now records `prompt_tokens`, so the correlation can be checked before building anything)
+
+## Resume notes
+
+- Failure paths all funnel through `end_turn(history, safe_len, rounds, tx, kind, msg)`; the hint text
+  comes from `kept_hint(rounds)`. Retry decisions are in `retry_stream` → `Retry::{Again, Cancelled,
+  GiveUp}`. Budget rule: `attempt_budget`, constants next to `STREAM_MAX_ATTEMPTS`.
+- Test servers added to the `src/agent.rs` tests mod: `tool_then_dead_server` (answers a tool call,
+  then stops), `cut_short_server` (clean EOF with no `[DONE]`), `late_drop_server` (streams N deltas
+  then hangs up). The two stall-guard tests share `silent_after(head, idle_ms, first_token_ms)` in
+  `src/openai.rs`.
+- Cost: the late-budget test really waits out its backoffs (~7 s); the suite is ~15 s now.
