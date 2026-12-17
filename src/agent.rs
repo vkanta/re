@@ -82,10 +82,11 @@ pub enum AgentEvent {
     },
     Note(NoteKind, String),
     /// Turn complete. Carries the updated conversation history (owned by the UI).
-    /// `timing` is `(generated_tokens, decode_secs)` measured client-side around the
-    /// model streams only — prefill/think/tool time excluded — so tok/s reflects real
-    /// generation speed. Token count prefers the server-reported usage; falls back to
-    /// counting streamed deltas (content + reasoning).
+    /// `timing` is `(generated_tokens, decode_secs)` measured client-side around the model
+    /// streams only — prefill/think/tool time excluded — so tok/s reflects real generation
+    /// speed. It stays in one unit: the server's exact token counts when every generating call
+    /// reported usage, counted deltas otherwise (see [`turn_timing`]). Both count thinking as
+    /// generated work, and calls that produced no output are left out of both halves.
     Finished {
         usage: Option<(u64, u64)>,
         history: Vec<Value>,
@@ -156,10 +157,9 @@ impl Agent {
         history.push(json!({ "role": "user", "content": user_input }));
 
         let mut last_usage: Option<(u64, u64)> = None;
-        // Decode-throughput accounting for the whole turn (all model calls summed):
-        // tokens generated and seconds actually spent streaming them.
-        let mut gen_tokens: u64 = 0;
-        let mut decode_ns: u128 = 0;
+        // Decode-throughput accounting for the whole turn: one sample per model call (tool rounds
+        // included), turned into a single figure by [`turn_timing`] at the end.
+        let mut samples: Vec<DecodeSample> = Vec::new();
         // Retries spent on the *current* model call: transient failures before anything
         // reaches the UI are retried with backoff (see the two `continue 'step` sites).
         // Reset after every successful call so each tool round gets a fresh budget.
@@ -227,27 +227,19 @@ impl Agent {
             };
 
             let mut turn = AssistantTurn::default();
-            // Decode timing for this model call: first chunk → last chunk. Excludes the
-            // request round-trip/prefill before the first token and everything after the
-            // stream ends, so the rate is generation speed, not wall-clock-per-turn.
-            let mut first_chunk: Option<Instant> = None;
-            let mut last_chunk: Option<Instant> = None;
-            let mut delta_count: u64 = 0;
+            // Decode accounting for this model call (see [`DecodeSample`]).
+            let mut sample = DecodeSample::default();
             let stream_err: Option<String> = loop {
                 match src.next_event(&cancel).await {
                     Ok(Some(ev)) => {
-                        let now = Instant::now();
-                        if first_chunk.is_none() {
-                            first_chunk = Some(now);
+                        if is_generated(&ev) {
+                            sample.record(Instant::now());
                         }
-                        last_chunk = Some(now);
                         match &ev {
                             ChunkEvent::Token(t) => {
-                                delta_count += 1;
                                 let _ = tx.send(AgentEvent::Token(t.clone()));
                             }
                             ChunkEvent::Reasoning(t) => {
-                                delta_count += 1;
                                 let _ = tx.send(AgentEvent::Reasoning(t.clone()));
                             }
                             _ => {}
@@ -258,13 +250,8 @@ impl Agent {
                     Err(e) => break Some(format!("{e:#}")),
                 }
             };
-
-            if let (Some(t0), Some(t1)) = (first_chunk, last_chunk) {
-                decode_ns += t1.saturating_duration_since(t0).as_nanos();
-                // Server usage is exact; delta counting is the fallback (and includes
-                // reasoning tokens, which are generated work too).
-                gen_tokens += turn.usage.map_or(delta_count, |(_, c)| c);
-            }
+            sample.seal(turn.usage.map(|(_, c)| c));
+            samples.push(sample);
 
             if let Some(err) = stream_err {
                 // A retry restarts the request from scratch; whatever this failed attempt
@@ -389,8 +376,7 @@ impl Agent {
 
             // ---- final text ----------------------------------------------------
             history.push(assistant_msg(&turn));
-            let timing =
-                (decode_ns > 0 && gen_tokens > 0).then(|| (gen_tokens, decode_ns as f64 / 1e9));
+            let timing = turn_timing(&samples);
             return Ok((history, last_usage, timing));
         }
     }
@@ -640,6 +626,105 @@ fn truncate_chars(s: &str, max: usize) -> String {
     format!("{}…", s.chars().take(max).collect::<String>())
 }
 
+/// True for events that carry model output: the answer, its thinking, and tool-call arguments.
+/// Usage and finish-reason markers are protocol chatter around the generation — they neither count
+/// as work nor move the decode clock (the usage chunk in particular arrives *after* the last token).
+fn is_generated(ev: &ChunkEvent) -> bool {
+    matches!(
+        ev,
+        ChunkEvent::Token(_) | ChunkEvent::Reasoning(_) | ChunkEvent::ToolCallDelta { .. }
+    )
+}
+
+/// One model call's contribution to a turn's throughput figure.
+#[derive(Debug, Default)]
+struct DecodeSample {
+    /// Deltas that carried model output — the fallback token count (see [`turn_timing`]).
+    deltas: u64,
+    first: Option<Instant>,
+    last: Option<Instant>,
+    /// The server's exact completion-token count for this call, when it reported one.
+    usage_tokens: Option<u64>,
+}
+
+impl DecodeSample {
+    /// Record one generated delta at `now`: the window opens on the first and closes on the last,
+    /// so prefill before the first token and everything after the stream ends stay out of it.
+    fn record(&mut self, now: Instant) {
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+        self.deltas += 1;
+    }
+
+    /// Attach the server's usage figure and note — in the log, not the UI — how far counted deltas
+    /// are from it. One SSE delta is not always one token (servers batch them), so the fallback
+    /// path's error is measured rather than assumed.
+    fn seal(&mut self, usage_tokens: Option<u64>) {
+        self.usage_tokens = usage_tokens;
+        if let Some(exact) = usage_tokens {
+            log_delta_drift(self.deltas, exact);
+        }
+    }
+
+    /// Seconds spent generating this call's output.
+    fn secs(&self) -> f64 {
+        match (self.first, self.last) {
+            (Some(t0), Some(t1)) => t1.saturating_duration_since(t0).as_secs_f64(),
+            _ => 0.0,
+        }
+    }
+
+    /// True when this call actually produced output: a stream that only reported a finish reason
+    /// (or died right after connecting) cost no generation time and must not enter the figure.
+    fn generated(&self) -> bool {
+        self.deltas > 0
+    }
+}
+
+/// Log when counted deltas and the server's exact count disagree by more than ~15%: that is the
+/// fallback path (no usage reported) being wrong by that factor, worth knowing per provider.
+fn log_delta_drift(deltas: u64, exact: u64) {
+    if deltas == 0 || exact == 0 {
+        return;
+    }
+    let ratio = exact as f64 / deltas as f64;
+    if (ratio - 1.0).abs() > 0.15 {
+        tracing::info!(deltas, exact, ratio, "streamed deltas differ from server token count");
+    }
+}
+
+/// `(generated_tokens, decode_secs)` for a whole turn, or `None` when nothing was generated.
+///
+/// The figure stays in **one unit**: the server's exact token counts when every generating call
+/// reported usage, counted deltas otherwise. Summing exact tokens and delta counts together would
+/// give a number that is neither — and both count thinking as generated work, so a reasoning model
+/// is not penalised for the time it spends thinking. Calls that generated nothing are left out of
+/// both halves.
+fn turn_timing(samples: &[DecodeSample]) -> Option<(u64, f64)> {
+    let generating: Vec<&DecodeSample> = samples.iter().filter(|s| s.generated()).collect();
+    if generating.is_empty() {
+        return None;
+    }
+    let secs: f64 = generating.iter().map(|s| s.secs()).sum();
+    if secs <= 0.0 {
+        return None;
+    }
+    let counted: u64 = generating.iter().map(|s| s.deltas).sum();
+    let mut exact = 0u64;
+    for s in &generating {
+        match s.usage_tokens {
+            Some(n) => exact += n,
+            None => {
+                exact = 0; // one call without usage drops the whole figure to counted deltas
+                break;
+            }
+        }
+    }
+    // Exact when every call reported it and it is non-zero; deltas are the consistent fallback.
+    let tokens = if exact > 0 { exact } else { counted };
+    (tokens > 0).then_some((tokens, secs))
+}
+
 /// Rough token estimate for a history (no server round-trip): ~4 chars per token plus a
 /// small per-message overhead. Used before the first usage report and after compaction,
 /// where the summarizer's own usage no longer describes the new context size.
@@ -725,6 +810,85 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    // ---- decode-throughput accounting -------------------------------------------------
+
+    /// One generated delta recorded `at` seconds after the test's zero instant.
+    fn sample_at(zero: Instant, secs: f64) -> DecodeSample {
+        let mut s = DecodeSample::default();
+        s.record(zero + Duration::from_secs_f64(secs));
+        s
+    }
+
+    #[test]
+    fn only_generated_deltas_open_and_close_the_window() {
+        // prefill before the first token and the usage chunk after the last one are not generation:
+        // a sample that never saw a generated delta contributes no time at all
+        let empty = DecodeSample::default();
+        assert!(!empty.generated());
+        assert_eq!(empty.secs(), 0.0);
+
+        let zero = Instant::now();
+        let mut s = sample_at(zero, 1.0);
+        s.record(zero + Duration::from_secs_f64(3.0));
+        assert!(s.generated());
+        assert!((s.secs() - 2.0).abs() < 1e-6, "{}", s.secs());
+
+        // protocol chatter is not model output
+        assert!(!is_generated(&ChunkEvent::Done { finish_reason: Some("stop".into()), usage: None }));
+        assert!(is_generated(&ChunkEvent::Token("hi".into())));
+        assert!(is_generated(&ChunkEvent::Reasoning("hm".into())));
+        assert!(is_generated(&ChunkEvent::ToolCallDelta { index: 0, id: None, name: None, arguments: "{}".into() }));
+    }
+
+    #[test]
+    fn calls_that_generated_nothing_are_left_out_of_both_halves() {
+        let zero = Instant::now();
+        let mut quiet = DecodeSample::default();
+        quiet.seal(Some(500)); // a call that only reported usage generated nothing measurable
+        let mut loud = sample_at(zero, 0.0);
+        loud.record(zero + Duration::from_secs_f64(2.0));
+        let timing = turn_timing(&[quiet, loud]).expect("timing");
+        assert_eq!(timing.0, 2, "the silent call's 500 tokens must not enter the count");
+        assert!((timing.1 - 2.0).abs() < 1e-6);
+        // nothing generated at all → no figure rather than a divide-by-zero or a made-up rate
+        assert_eq!(turn_timing(&[]), None);
+        assert_eq!(turn_timing(&[DecodeSample::default()]), None);
+    }
+
+    #[test]
+    fn exact_tokens_are_used_only_when_every_call_reports_them() {
+        let zero = Instant::now();
+        let mut a = sample_at(zero, 0.0);
+        a.record(zero + Duration::from_secs_f64(2.0));
+        a.seal(Some(100)); // exact count differs wildly from the delta count on purpose
+
+        // both calls reported usage → exact tokens win over counted deltas
+        let mut b = sample_at(zero, 2.0);
+        b.record(zero + Duration::from_secs_f64(4.0));
+        b.seal(Some(50));
+        let (tokens, secs) = turn_timing(&[a, b]).expect("timing");
+        assert_eq!(tokens, 150, "exact counts must not be mixed with delta counts");
+        assert!((secs - 4.0).abs() < 1e-6);
+
+        // one call without usage → the whole figure falls back to counted deltas (one unit)
+        let mut a2 = sample_at(zero, 0.0);
+        a2.record(zero + Duration::from_secs_f64(2.0));
+        a2.seal(Some(100));
+        let c = sample_at(zero, 2.0);
+        let (tokens2, _) = turn_timing(&[a2, c]).expect("timing");
+        assert_eq!(tokens2, 3, "mixed units are worse than a consistent approximation");
+    }
+
+    #[test]
+    fn a_usage_report_of_zero_falls_back_to_counted_deltas() {
+        let zero = Instant::now();
+        let mut s = sample_at(zero, 0.0);
+        s.record(zero + Duration::from_secs_f64(1.0));
+        s.seal(Some(0)); // server reported nothing usable
+        let (tokens, _) = turn_timing(&[s]).expect("timing");
+        assert_eq!(tokens, 2, "two deltas were recorded");
+    }
 
     fn user(s: &str) -> Value {
         json!({ "role": "user", "content": s })

@@ -50,6 +50,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **tok/s now measures what it claims to**: the decode figure no longer mixes two token units in one
+  turn (server `completion_tokens` and streamed-delta counts were being summed together, giving a
+  number that was neither). Exact server counts are used when every generating call reported them,
+  counted deltas otherwise — one basis per turn. The clock also opens on the first *generated* delta
+  and closes on the last instead of on any stream event (the usage chunk arrives after the final
+  token), model calls that generated nothing no longer contribute time to the denominator, and
+  thinking counts as generated work on both sides — previously it was counted in one and ignored in
+  the other, so the rate visibly dropped when a reasoning turn ended. A log line reports when counted
+  deltas drift more than ~15% from the server's exact count, which is how far the no-usage fallback
+  is off for each provider.
 - **`web_fetch` results are trustworthy again**: search no longer scrapes Bing's HTML SERP first —
   it reads Bing's *structured* endpoints (`search?format=rss`, then `format=json`), which carry the
   real destination URL, so hits can no longer come back as undecoded `bing.com/ck/a…` redirects that

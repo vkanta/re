@@ -70,7 +70,8 @@ fn on_quota(app: &mut App, q: Option<copilot::Quota>) {
 }
 
 fn on_token(app: &mut App, t: String) {
-    // Each SSE delta is one streamed token (llmster streams per-token).
+    // Each SSE delta counts as one token (llmster streams per-token). The agent logs how far that
+    // assumption drifts from the server's exact count when a provider batches deltas.
     app.tokens_this_turn += 1;
     if app.first_token_at.is_none() {
         app.first_token_at = Some(Instant::now());
@@ -83,7 +84,12 @@ fn on_token(app: &mut App, t: String) {
 }
 
 fn on_reasoning(app: &mut App, t: String) {
-    // Not counted in tok/s: it is chain-of-thought, not the answer.
+    // Counted like answer tokens: thinking is model output, and leaving it out of the count while
+    // its streaming time sits in the measurement made the rate drop when the turn ended.
+    app.tokens_this_turn += 1;
+    if app.first_token_at.is_none() {
+        app.first_token_at = Some(Instant::now());
+    }
     if let Some(Block::Thinking { text }) = app.transcript.last_mut() {
         text.push_str(&t);
     } else {

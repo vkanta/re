@@ -271,7 +271,8 @@ pub struct App {
     pub turn_start: Option<Instant>,
     /// When the first token of the current generation arrived; used for decode-only tok/s.
     pub first_token_at: Option<Instant>,
-    /// Content tokens streamed so far in the current turn.
+    /// Generated deltas streamed so far in the current model call (answer + thinking): what the
+    /// live tok/s counts, and the live part of the context estimate.
     pub tokens_this_turn: u64,
     /// Estimated context occupancy of the conversation (tokens): server-reported usage at
     /// the last turn boundary, or a chars/4 estimate before the first report / after
