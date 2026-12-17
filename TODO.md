@@ -70,3 +70,64 @@ work can be resumed. Status markers: [x] done, [ ] open.
   silent-after-headers server inline in openai.rs. All plain TCP on 127.0.0.1:0 (tokio "net"
   is enabled transitively via reqwest).
 - Known test timing budget added: ~1 s recover, ~3 s exhausted, ~1.2 s idle-guard, rest <0.5 s.
+---
+
+# TODO — omp features: anchored edits + language-server tools
+
+Started 2026-12-12 after comparing re with oh-my-pi (`omp`). Two of its ideas ported onto re's
+architecture. Status markers: [x] done, [ ] open. Resume here if a turn is interrupted.
+
+## Done (uncommitted as of writing — see `git status`)
+
+- [x] **1 — anchored edits** (`src/tools/edit_anchor.rs`, new; wired into `fsops::do_edit`)
+  - optional `near_line` argument on `edit`: the line the fragment was on when it was read. Several
+    exact matches are resolved by proximity instead of refused; an exact tie is still refused, and a
+    result that landed away from the anchor says which line it took
+  - whitespace-insensitive fallback pass (runs collapsed, both sides trimmed) so indentation or line
+    breaks that drifted between read and write no longer fail the edit — the outcome then reports
+    `(matched ignoring whitespace differences)`; replacement stays verbatim over the matched span
+  - pure string work, no I/O: every rule is unit-tested in `edit_anchor.rs` + `src/tools/tests.rs`
+- [x] **2 — language-server tools** (`src/tools/lsp_tools.rs`, new)
+  - four read-only tools: `lsp_definition`, `lsp_references`, `lsp_hover`, `lsp_symbols`; all share
+    one `Registry::run_lsp_query` and differ only in method, capability and renderer
+  - positions are 1-based in both directions to match `read`; the conversion happens in `position()`
+    and nowhere else. Locations render as `path:line:` plus the source line (capped at 60), hover at
+    2000 chars, outline at 300 entries
+  - cold-start handling: a server younger than `lsp::COLD_START_WINDOW` (30 s) that answers nothing
+    is polled with backoff up to 5 s, then the result says it may still be indexing — rust-analyzer,
+    gopls and jdtls all answer navigation queries with `null` until they have indexed
+  - plumbing: `LspManager::request_for` (starts the server on first use, syncs the file, checks the
+    provider capability via `provider_supported`, which accepts both the flat and `textDocument/`-
+    nested spellings) — shares start/fail/missing-binary bookkeeping with diagnostics
+  - scout subagents get all four (`SCOUT_TOOLS`); default `allow_tools` lists them; `re init
+    --upgrade` appends them to older configs via the existing `upgrade_allow_tools`
+- [x] docs: README (tool table + count, symbol-question paragraph, config sample), DESIGN.md (tool
+      table rows, `allow_tools`, subagent section), system prompt in `src/config.rs`, CHANGELOG
+- [x] tests: 20 unit tests (`edit_anchor.rs` rules, `lsp_tools/tests.rs` rendering) + two end-to-end
+      integration tests in `tests/test_lsp.rs` against a fake navigation server — full path through
+      `Registry::run` (1-based in → 0-based out, source beside each hit, nested outline), and the
+      "server does not offer definitionProvider" error naming the missing capability
+
+## Open — deliberate follow-ups
+
+- [ ] **hashline-style line anchors** (the full omp variant): have `read` emit a short per-line
+      content hash so a model can edit position-independently without reproducing context. Costs
+      tokens on every read, so it must be opt-in (`[tools]` key) — the cheap `near_line` version
+      above covers most of the reliability win first
+- [ ] `lsp_rename` / `lsp_code_action`: skipped on purpose — they write across files or need a UI
+      choice, and re's diff-review model wants those handled deliberately
+- [ ] Consider surfacing `lsp_*` availability in the sidebar/settings page (which servers answer
+      which providers) if models start asking for tools their file type has no server for
+
+## Resume notes
+
+- Dispatch: `src/tools/mod.rs` matches the four names and calls `run_lsp_query`; specs live in
+  `src/tools/specs.rs::lsp_query_specs`. A new query = one arm in `Query::for_tool`, one spec, one
+  entry in the dispatch match, one line in `toollabel::target`.
+- The AGENTS.md rule about LSP activity display is untouched: nothing here changes `$/progress`
+  handling or what the sidebar shows.
+- Integration-test harness: `tests/test_lsp.rs` fakes servers as Python scripts pointed at through
+  `[lsp].commands`; tests skip when no python3 is on PATH. `FAKE_NAV_SERVER` is the navigation one.
+- Not started from the omp comparison (decided against for now): TTSR mid-stream rules, DAP
+  debugger, browser/SSH/kernel tools, cross-tool config discovery. Next-best candidates if asked:
+  plan mode, model roles + fallback chain, git-worktree isolation for subagents.

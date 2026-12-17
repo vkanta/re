@@ -1,4 +1,5 @@
-//! Built-in tools (search/read/write/edit/bash/web_fetch/task) and dispatch for MCP tools.
+//! Built-in tools (file ops, bash, language-server queries, web_fetch, task) and the dispatch
+//! table for MCP tools.
 //! The implementations live in per-area modules; this file owns the [`Registry`], the
 //! [`ToolOutcome`] contract and the dispatch table.
 
@@ -9,8 +10,10 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 mod bash;
+mod edit_anchor;
 mod fsops;
 mod lsp_report;
+mod lsp_tools;
 mod specs;
 mod webfetch;
 mod webserp;
@@ -201,6 +204,9 @@ impl Registry {
                     self.notify_lsp_bash_edits(before).await;
                 }
                 out
+            }
+            "lsp_definition" | "lsp_references" | "lsp_hover" | "lsp_symbols" => {
+                self.run_lsp_query(name, &args).await
             }
             "web_fetch" => self.run_web_fetch(&args).await,
             "task" => match &self.subagents {

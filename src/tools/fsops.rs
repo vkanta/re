@@ -6,6 +6,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
 use serde_json::Value;
 
+use super::edit_anchor;
 use super::{SEARCH_MAX_RESULTS_CAP, cap, resolve};
 use crate::diff;
 
@@ -191,6 +192,7 @@ pub(super) fn do_edit(root: &Path, args: &Value) -> Result<(String, Option<Strin
         .get("replace_all")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let near_line = args.get("near_line").and_then(Value::as_u64).map(|n| n as usize);
 
     if old_string.is_empty() {
         bail!("old_string is empty");
@@ -203,42 +205,38 @@ pub(super) fn do_edit(root: &Path, args: &Value) -> Result<(String, Option<Strin
     let content = std::fs::read_to_string(&path)
         .with_context(|| format!("cannot read {} (does it exist?)", path.display()))?;
 
-    let count = content.match_indices(old_string).count();
-    if count == 0 {
-        bail!(
-            "old_string not found in {}. Read the file and copy the exact text, including whitespace.",
-            rel(root, &path)
-        );
-    }
-    if count > 1 && !replace_all {
-        bail!(
-            "old_string matches {} times in {}. Provide a larger unique fragment or set replace_all=true.",
-            count,
-            rel(root, &path)
-        );
-    }
+    // Which occurrence goes, and whether it matched exactly — see `edit_anchor` for the rules.
+    let found = edit_anchor::plan(&content, old_string, near_line, replace_all)?;
 
-    let new_content = if replace_all {
-        content.replace(old_string, new_string)
-    } else {
-        // first occurrence only
-        match content.find(old_string) {
-            Some(i) => format!(
-                "{}{}{}",
-                &content[..i],
-                new_string,
-                &content[i + old_string.len()..]
-            ),
-            None => unreachable!(),
-        }
+    let new_content = match &found {
+        edit_anchor::Plan::All(_) => content.replace(old_string, new_string),
+        edit_anchor::Plan::One { start, end, .. } => format!(
+            "{}{}{}",
+            &content[..*start],
+            new_string,
+            &content[*end..]
+        ),
     };
 
     std::fs::write(&path, new_content.as_bytes())
         .with_context(|| format!("writing {}", path.display()))?;
     let d = diff::unified_diff(&content, &new_content);
     let (add, del) = diff::diff_stats(&content, &new_content);
-    Ok((
-        format!("edited {} (+{} −{})", rel(root, &path), add, del),
-        Some(d),
-    ))
+    let mut out = format!("edited {} (+{} −{})", rel(root, &path), add, del);
+    // Say when the match was not the literal text: an edit that landed on a different line than the
+    // one asked for, or only after whitespace was ignored, is worth stating rather than hiding.
+    if let edit_anchor::Plan::One { line, loose, .. } = &found {
+        let (line, loose) = (*line, *loose);
+        let mut notes = Vec::new();
+        if loose {
+            notes.push("matched ignoring whitespace differences".to_string());
+        }
+        if let Some(want) = near_line.filter(|w| *w != line) {
+            notes.push(format!("nearest match to line {want} was line {line}"));
+        }
+        if !notes.is_empty() {
+            out.push_str(&format!("\n({})", notes.join("; ")));
+        }
+    }
+    Ok((out, Some(d)))
 }

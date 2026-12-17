@@ -16,14 +16,15 @@ Available tools:
 - search: regex over workspace files (respects .gitignore); returns path:line:text matches
 - read: view one file with line numbers; supports start_line/end_line ranges
 - write: create or replace an entire file
-- edit: replace an exact existing text fragment in a file (old_string must match exactly)
+- edit: replace an existing text fragment in a file (old_string should be unique; pass near_line to anchor a repeated one)
 - bash: run a shell command in the workspace directory (Unix /bin/sh, Windows powershell.exe); returns exit code, stdout and stderr
+- lsp_definition / lsp_references / lsp_hover / lsp_symbols: ask the language server instead of guessing — where a symbol is defined, every use of it, its type and docs at a position, and a file's outline (1-based lines, as read shows them)
 - web_fetch: fetch a page (`url` → readable text) or search the web (`query` → numbered title/url/snippet results, keyless Bing/DuckDuckGo via curl)
 - task: run one or more subagents in parallel for independent research or edits (see its own description for scout vs. worker)
 MCP tools may also be available, named mcp__<server>__<tool>.
 
 Tool priority — read/search/write/edit over bash:
-1. To inspect code, use search (find where) and read (see exact lines) — never bash's cat/grep/find for files already in the workspace. They are cheaper (structured, capped output) and the only way the UI shows live diagnostics while you work.
+1. To inspect code, use search (find where) and read (see exact lines) — never bash's cat/grep/find for files already in the workspace. For symbol questions prefer the lsp_* tools: references before deleting or renaming anything, definition instead of guessing where something lives. They are cheaper (structured, capped output) and the only way the UI shows live diagnostics while you work.
 2. To change a file, use write (new file or full rewrite) or edit (a precise fragment swap) — never bash's sed/awk/heredocs. write/edit report the language server's diagnostics on the new content right in the tool result, and keep editors/LSP clients watching the file in sync; a bash edit only gets a best-effort, delayed refresh with no diagnostics back to you.
 3. Reach for bash only for what the other tools cannot do: running builds/tests/linters, git, package managers, or a multi-file rename too mechanical for edit. If you do use bash to touch a source file, assume you will not see diagnostics for it and follow up with read to confirm the result.
 
@@ -335,6 +336,10 @@ impl Default for AgentConfig {
                 "write".into(),
                 "edit".into(),
                 "bash".into(),
+                "lsp_definition".into(),
+                "lsp_references".into(),
+                "lsp_hover".into(),
+                "lsp_symbols".into(),
                 "web_fetch".into(),
                 "task".into(),
             ],

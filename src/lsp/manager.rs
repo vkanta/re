@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio::sync::{Mutex, mpsc};
 
 use crate::config::LspConfig;
@@ -14,11 +15,19 @@ use super::client::LspClient;
 use super::diag::Diag;
 use super::server::start_server;
 
+/// How long after starting a language server still counts as cold: rust-analyzer, gopls and jdtls
+/// all answer navigation queries with nothing until they have indexed the workspace, which takes
+/// seconds on a real crate.
+pub const COLD_START_WINDOW: Duration = Duration::from_secs(30);
+
 pub struct LspManager {
     cfg: LspConfig,
     root: PathBuf,
     /// One client per language-server name (lazily started).
     clients: Mutex<HashMap<String, Arc<LspClient>>>,
+    /// When each client was started. A server this young has not indexed the workspace yet and
+    /// answers navigation queries with nothing — see [`LspManager::request_for`].
+    started_at: Mutex<HashMap<String, std::time::Instant>>,
     /// Extensions whose candidates are all missing from `$PATH` → sidebar hint
     /// ("py: install pyright-langserver/pylsp"). Logged once per extension.
     missing: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
@@ -37,6 +46,7 @@ impl LspManager {
             cfg,
             root,
             clients: Mutex::new(HashMap::new()),
+            started_at: Mutex::new(HashMap::new()),
             missing: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             failed: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             subs: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -180,12 +190,59 @@ impl LspManager {
         }
     }
 
+    /// Run one language-server request for `path`, starting its server on first use and putting
+    /// the file's current content in step beforehand so positions refer to what is on disk. The
+    /// navigation tools (`lsp_definition` & co.) go through this, so they share the start/fail/
+    /// missing-binary bookkeeping with diagnostics instead of duplicating it. `provider` is the
+    /// capability key the server must advertise (`definitionProvider`, …). A disabled LSP, a
+    /// missing server, an unadvertised capability or a slow answer is an error the caller turns
+    /// into a tool result.
+    pub async fn request_for(
+        &self,
+        path: &Path,
+        method: &str,
+        provider: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> anyhow::Result<(Value, Option<Duration> /* how long the server has been up */)> {
+        let (client, _freshly_started) = self.client_with_status(path).await.ok_or_else(|| {
+            anyhow::anyhow!(
+                "no language server is available for {} (check [lsp] and that its binary is on PATH)",
+                path.display()
+            )
+        })?;
+        if !client.advertises_provider(provider).await {
+            anyhow::bail!("{} does not offer {provider}", client.name());
+        }
+        // Best effort: a server that cannot open the file may still answer from disk.
+        let _ = client.sync_file(path).await;
+        let age = self.started_at.lock().await.get(client.name()).map(|t| t.elapsed());
+        Ok((client.request(method, params, timeout).await?, age))
+    }
+
+    /// True when the server for `path` started within [`COLD_START_WINDOW`] — young enough that an
+    /// empty answer usually means "still indexing" rather than "not there".
+    pub async fn is_cold(&self, path: &Path) -> bool {
+        let Some(client) = self.client_for(path).await else { return false };
+        match self.started_at.lock().await.get(client.name()) {
+            Some(t) => t.elapsed() < COLD_START_WINDOW,
+            None => false,
+        }
+    }
+
     /// The running client for `path`'s language, started on first use. Candidates are tried
     /// best first; one whose binary is missing or whose start failed is skipped, and a start
     /// that fails is remembered (and shown in the sidebar) so the next edit does not pay for it
     /// again. `None` when LSP is disabled, no server is configured for the extension, or no
     /// candidate can run (a sidebar hint says which).
     async fn client_for(&self, path: &Path) -> Option<Arc<LspClient>> {
+        self.client_with_status(path).await.map(|(c, _)| c)
+    }
+
+    /// As [`Self::client_for`], plus whether this call is the one that started the server — a
+    /// freshly started server has not indexed anything yet and answers navigation queries with
+    /// nothing for a while, which the caller may want to say out loud.
+    async fn client_with_status(&self, path: &Path) -> Option<(Arc<LspClient>, bool)> {
         if !self.cfg.enabled {
             return None;
         }
@@ -205,7 +262,7 @@ impl LspManager {
         for spec in installed {
             if let Some(c) = map.get(&spec.name) {
                 if c.is_alive() {
-                    return Some(c.clone());
+                    return Some((c.clone(), false));
                 }
                 continue; // started earlier and has since died: not restarted, the next one is tried
             }
@@ -215,9 +272,10 @@ impl LspManager {
             match start_server(spec, &self.root, self.subs.clone()).await {
                 Ok(c) => {
                     map.insert(spec.name.clone(), c.clone());
+                    self.started_at.lock().await.insert(spec.name.clone(), std::time::Instant::now());
                     tracing::info!(server = %spec.name, "lsp started");
                     self.notify_subs(); // new row appears in the sidebar now
-                    return Some(c);
+                    return Some((c, true));
                 }
                 Err(e) => {
                     tracing::warn!(server = %spec.name, "lsp start failed: {e:#}");

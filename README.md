@@ -122,15 +122,16 @@ into the field, so tokens and URLs containing `j` or `k` work as-is.
 
 ## Tools
 
-The model can call seven built-in tools (all paths resolve against the directory
-you launched `re` from):
+The model can call eleven built-in tools (all paths resolve against the directory you
+launched `re` from):
 
 | tool | what it does |
 | --- | --- |
 | `search` | regex over workspace files, respects `.gitignore`; returns `path:line:text` matches |
 | `read` | one file with line numbers; optional `start_line` / `end_line` range |
 | `write` | create or replace an entire file |
-| `edit` | replace an exact text fragment (`old_string` must occur once unless `replace_all`) |
+| `edit` | replace a text fragment; `near_line` anchors a repeated one, and indentation drift is forgiven (and reported) |
+| `lsp_definition` / `lsp_references` / `lsp_hover` / `lsp_symbols` | ask the language server instead of guessing: where a symbol is defined, every use of it, its type and docs at a position, one file's outline. 1-based lines, as `read` shows them |
 | `bash` | run a shell command via `/bin/sh -c`; returns exit code + stdout/stderr (60 s timeout, max 300) |
 | `web_fetch` | fetch a page (`url`, readable text, redirects re-vetted per hop) or search the web keyless (`query` → numbered title/url/snippet lines; Bing RSS/JSON first, DuckDuckGo last); no API key needed |
 | `task` | spawn parallel subagents for independent research or edits — see below |
@@ -144,6 +145,11 @@ to fall back to all defaults.
 
 Every `write`/`edit` produces a unified diff (3 lines of context) shown inline in
 the transcript with a `+N −M` summary; press `ctrl+d` to open the full diff viewer.
+
+Symbol questions go to the language server rather than to grep: `lsp_references` before
+deleting anything, `lsp_definition` instead of guessing where something lives. They need a
+server for that file type (see [LSP](#lsp-diagnostics)); when one has just started and is
+still indexing, the result says so instead of reporting a miss.
 
 The default system prompt tells the model to prefer `search`/`read`/`write`/`edit` over
 `bash` for anything already in the workspace: `write`/`edit` report LSP diagnostics on the
@@ -159,7 +165,8 @@ guidance.
 doing them one at a time, then collapses the results into a single compact answer. Each
 call takes a list of `{task, agent}` entries (up to `[agent].max_parallel`, default 2):
 
-- **`scout`** — read-only (`search`/`read`/`web_fetch`), no file edits, no shell. Cheap by
+- **`scout`** — read-only (`search`/`read`, the `lsp_*` queries, `web_fetch`), no file edits,
+  no shell. Cheap by
   default: pointed at `[agent].scout_model` when set, otherwise the parent's model. Use it
   for "where is X", "what does this file do", "find every caller of Y" style research.
 - **`worker`** — the full tool set (minus `task` itself — no recursive spawning), always on
@@ -530,7 +537,9 @@ top_p = 0.95       # nucleus sampling (settings page)
 prompt = """You are re, a terminal coding agent ..."""   # editable in-app via ctrl+s → prompt row
 
 [agent]
-allow_tools = ["search", "read", "write", "edit", "bash", "web_fetch", "task"]
+allow_tools = ["search", "read", "write", "edit",
+               "lsp_definition", "lsp_references", "lsp_hover", "lsp_symbols",
+               "bash", "web_fetch", "task"]
 # subagents = true      # the `task` tool; set false to remove it even if listed above
 max_parallel = 2       # most subagents one `task` call may spawn at once (hard cap 8); also
                         # editable from the in-app Settings page (ctrl+s)

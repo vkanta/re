@@ -33,6 +33,18 @@ pub(crate) fn save_support_of(sync: &Value) -> Option<bool> {
     }
 }
 
+/// Whether a server's `initialize` capabilities advertise a provider — `definitionProvider`,
+/// `referencesProvider`, `hoverProvider`, `documentSymbolProvider`, … Servers differ in where they
+/// put it: the LSP spec has these at the top level of `ServerCapabilities` (rust-analyzer, pyright)
+/// while others nest them under `textDocument`. Both spellings count; an explicit `false` or a null
+/// does not.
+pub(crate) fn provider_supported(caps: &Value, key: &str) -> bool {
+    [caps.get(key), caps.pointer(&format!("/textDocument/{key}"))]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.is_null() && *v != Value::Bool(false))
+}
+
 /// One running task a server reported through `$/progress`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Task {
@@ -390,6 +402,14 @@ impl LspClient {
         save_support_of(caps.get("textDocumentSync")?)
     }
 
+    /// True when the server's `initialize` result advertises a provider (see
+    /// [`provider_supported`]). A server that omits one would answer with an error anyway; asking
+    /// first gives a message that names the gap instead of a protocol failure.
+    pub async fn advertises_provider(&self, key: &str) -> bool {
+        let caps = self.inner.server_caps.lock().await;
+        provider_supported(&caps, key)
+    }
+
     /// `textDocument/diagnostic` pull, best effort. Servers without support are skipped
     /// silently; failures only log (push-based diagnostics still work).
     async fn pull_diagnostics(&self, uri: &str) {
@@ -418,5 +438,31 @@ impl LspClient {
             }
             Err(e) => tracing::debug!(server = %self.name, uri, "diagnostic pull failed: {e:#}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::provider_supported;
+    use serde_json::json;
+
+    #[test]
+    fn providers_are_found_wherever_a_server_puts_them() {
+        // rust-analyzer and pyright: top level, as the LSP spec has it
+        let flat = json!({ "definitionProvider": true, "hoverProvider": {} });
+        assert!(provider_supported(&flat, "definitionProvider"));
+        assert!(provider_supported(&flat, "hoverProvider"));
+        // servers that nest document features under textDocument
+        let nested = json!({ "textDocument": { "documentSymbolProvider": true } });
+        assert!(provider_supported(&nested, "documentSymbolProvider"));
+        // an explicit false or a null is not support, in either spelling
+        assert!(!provider_supported(&json!({ "definitionProvider": false }), "definitionProvider"));
+        assert!(!provider_supported(
+            &json!({ "textDocument": { "hoverProvider": null } }),
+            "hoverProvider"
+        ));
+        // and an absent one is not either
+        assert!(!provider_supported(&json!({}), "referencesProvider"));
+        assert!(!provider_supported(&json!(null), "referencesProvider"));
     }
 }

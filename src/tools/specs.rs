@@ -1,7 +1,7 @@
 //! Built-in tool specifications: the JSON schemas offered to the model and the `allow_tools`
 //! migration for older configs.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::bash::BASH_MAX_TIMEOUT_SECS;
 use super::subagent;
@@ -47,9 +47,57 @@ pub fn upgrade_allow_tools(allow: &[String]) -> (Vec<String>, Vec<String>) {
 
 pub(super) fn builtin_specs() -> Vec<ToolSpec> {
     let mut out = file_tool_specs();
+    out.extend(lsp_query_specs());
     out.extend(exec_web_specs());
     out.push(task_spec());
     out
+}
+
+/// Read-only language-server questions: definition, references, hover and the document outline.
+fn lsp_query_specs() -> Vec<ToolSpec> {
+    vec![
+        lsp_query_spec(
+            "lsp_definition",
+            "Where a symbol is defined. Answer the language server asks instead of guessing from text: go to the definition of what sits at a position (1-based line, as read shows it). Works for any language re has a server for.",
+            json!({ "type": "object", "properties": {
+                "path": {"type": "string"},
+                "line": {"type": "integer", "minimum": 1},
+                "column": {"type": "integer", "minimum": 1, "description": "Optional; defaults to the start of the line."}
+            }, "required": ["path", "line"], "additionalProperties": false }),
+        ),
+        lsp_query_spec(
+            "lsp_references",
+            "Every use of a symbol across the project, as `path:line:` plus the source line. Use before changing or deleting anything: this is how you tell an unused function from one callers depend on.",
+            json!({ "type": "object", "properties": {
+                "path": {"type": "string"},
+                "line": {"type": "integer", "minimum": 1},
+                "column": {"type": "integer", "minimum": 1, "description": "Optional; defaults to the start of the line."}
+            }, "required": ["path", "line"], "additionalProperties": false }),
+        ),
+        lsp_query_spec(
+            "lsp_hover",
+            "The type and documentation the language server has for what sits at a position — signatures, inferred types, doc comments. Cheaper than reading a definition when you only need the type.",
+            json!({ "type": "object", "properties": {
+                "path": {"type": "string"},
+                "line": {"type": "integer", "minimum": 1},
+                "column": {"type": "integer", "minimum": 1, "description": "Optional; defaults to the start of the line."}
+            }, "required": ["path", "line"], "additionalProperties": false }),
+        ),
+        lsp_query_spec(
+            "lsp_symbols",
+            "The outline of one file: functions, structs, methods and other symbols with their kinds and line numbers. Use it to navigate a large file instead of reading all of it.",
+            json!({ "type": "object", "properties": { "path": {"type": "string"} },
+                "required": ["path"], "additionalProperties": false }),
+        ),
+    ]
+}
+
+fn lsp_query_spec(name: &'static str, description: &str, parameters: Value) -> ToolSpec {
+    ToolSpec {
+        name: name.into(),
+        description: description.into(),
+        parameters,
+    }
 }
 
 /// File inspection/editing tools: search, read, write, edit.
@@ -116,14 +164,15 @@ fn write_spec() -> ToolSpec {
 fn edit_spec() -> ToolSpec {
     ToolSpec {
         name: "edit".into(),
-        description: "Replace an exact text fragment in a file. old_string must occur exactly once (or set replace_all=true). Include one or two lines of surrounding context to make it unique.".into(),
+        description: "Replace an existing text fragment in a file. old_string should occur exactly once; include one or two lines of surrounding context to make it unique, and pass near_line (the line you read it on) when the fragment repeats. Whitespace differences are tolerated as a fallback — the result says so when that happens.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "old_string": {"type": "string", "description": "Exact existing text to replace (whitespace-sensitive)."},
+                "old_string": {"type": "string", "description": "Existing text to replace. Match it exactly if you can; indentation drift is forgiven, not invented text."},
                 "new_string": {"type": "string"},
-                "replace_all": {"type": "boolean"}
+                "replace_all": {"type": "boolean"},
+                "near_line": {"type": "integer", "minimum": 1, "description": "Optional anchor: the line old_string was on when you read the file. Resolves a fragment that occurs more than once by picking the closest match."}
             },
             "required": ["path", "old_string", "new_string"],
             "additionalProperties": false

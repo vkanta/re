@@ -1065,3 +1065,209 @@ while True:
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Fake LSP server #3: a *navigation* server. It advertises the four providers the `lsp_*` tools
+/// need — two at the top level of `capabilities` (rust-analyzer's spelling), two nested under
+/// `textDocument` (the LSP spec's) so both are exercised — and answers definition, references,
+/// hover and documentSymbol with realistic payloads. It also pushes no diagnostics: navigation is
+/// a separate round trip from the one the sidebar watches.
+const FAKE_NAV_SERVER: &str = r#"
+import json, sys
+
+def read_msg():
+    h = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line or line in (b"\r\n", b"\n"): break
+        k, _, v = line.decode().partition(":"); h[k.strip().lower()] = v.strip()
+    n = int(h.get("content-length", "0"))
+    return json.loads(sys.stdin.buffer.read(n)) if n else None
+
+def send(m):
+    b = json.dumps(m).encode(); sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(b) + b); sys.stdout.buffer.flush()
+
+def loc(uri, line):
+    return {"uri": uri, "range": {"start": {"line": line, "character": 0},
+                                  "end": {"line": line, "character": 1}}}
+
+while True:
+    m = read_msg()
+    if m is None: break
+    method = m.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"capabilities": {
+            "definitionProvider": True, "referencesProvider": True,
+            "textDocument": {"hoverProvider": {}, "documentSymbolProvider": True}}}})
+    elif method == "textDocument/definition":
+        uri = m["params"]["textDocument"]["uri"]
+        send({"jsonrpc": "2.0", "id": m["id"], "result": loc(uri, 3)})
+    elif method == "textDocument/references":
+        uri = m["params"]["textDocument"]["uri"]
+        send({"jsonrpc": "2.0", "id": m["id"], "result": [loc(uri, 0), loc(uri, 5)]})
+    elif method == "textDocument/hover":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"contents": [
+            {"kind": "markdown", "value": "fn go() -> u32"}, "Docs here."]}})
+    elif method == "textDocument/documentSymbol":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": [{
+            "name": "outer", "kind": 12, "range": {"start": {"line": 0}},
+            "selectionRange": {"start": {"line": 0}},
+            "children": [{"name": "inner", "kind": 6, "detail": "() -> u32",
+                          "range": {"start": {"line": 1}},
+                          "selectionRange": {"start": {"line": 1}}}]}]})
+    elif "id" in m:
+        send({"jsonrpc": "2.0", "id": m["id"], "result": None})
+"#;
+
+/// The four `lsp_*` tools end to end: a real language-server process, the real manager (which
+/// starts it, syncs the file and checks the provider), and the real tool dispatch — so what is
+/// verified is the whole path a model's call takes, not just the formatters. The unit tests in
+/// `src/tools/lsp_tools/tests.rs` cover rendering; this covers wiring: 1-based lines in, 0-based
+/// out, source shown beside each location, and every provider found wherever it is advertised.
+#[test]
+fn navigation_tools_answer_through_the_registry() {
+    let Some(py) = python() else {
+        eprintln!("skipping navigation_tools: no python3 on PATH");
+        return;
+    };
+    let dir = std::env::temp_dir().join("re-test-lsp-nav");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("nav_ls.py");
+    std::fs::write(&script, FAKE_NAV_SERVER).unwrap();
+    // Six lines: the fake points at line 4 (0-based 3) and at lines 1 and 6 for references.
+    let source = dir.join("hello.rs");
+    std::fs::write(
+        &source,
+        "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\nfn five() {}\nfn six() {}\n",
+    )
+    .unwrap();
+
+    let mut cmds = BTreeMap::new();
+    cmds.insert(
+        "rs".to_string(),
+        re::config::LspServerCmd {
+            command: py.to_str().unwrap().to_string(),
+            args: vec![script.to_string_lossy().into_owned()],
+        },
+    );
+    let cfg = re::config::LspConfig {
+        enabled: true,
+        commands: cmds,
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let out = rt.block_on(async {
+        let mgr = std::sync::Arc::new(re::lsp::LspManager::new(cfg, dir.clone()));
+        let mut reg = re::tools::Registry::new(dir.clone(), &[]);
+        reg.set_lsp(Some(mgr));
+
+        // The model's 1-based line in, the server's 0-based one behind it.
+        let definition = reg
+            .run(
+                "lsp_definition",
+                &serde_json::json!({ "path": "hello.rs", "line": 4 }),
+            )
+            .await;
+        let references = reg
+            .run(
+                "lsp_references",
+                &serde_json::json!({ "path": "hello.rs", "line": 1 }),
+            )
+            .await;
+        let hover = reg
+            .run("lsp_hover", &serde_json::json!({ "path": "hello.rs", "line": 4 }))
+            .await;
+        let symbols = reg.run("lsp_symbols", &serde_json::json!({ "path": "hello.rs" })).await;
+        (definition, references, hover, symbols)
+    });
+
+    // definition: the model's 1-based line became the server's 0-based one, and the source line
+    // came back beside it so the hit can be judged without another `read`.
+    assert!(out.0.ok, "lsp_definition failed: {}", out.0.output);
+    assert_eq!(
+        out.0.output,
+        "hello.rs:4: fn four() {}",
+        "the 1-based line became the server's 0-based one, and its source came back beside it"
+    );
+
+    // references: every use, in order, each with its own source line.
+    assert!(out.1.ok, "lsp_references failed: {}", out.1.output);
+    assert_eq!(
+        out.1.output,
+        "hello.rs:1: fn one() {}\nhello.rs:6: fn six() {}",
+        "every use, each with its own source line"
+    );
+
+    // hover: every part of `contents` is shown, code first then the docs.
+    assert!(out.2.ok, "lsp_hover failed: {}", out.2.output);
+    assert_eq!(out.2.output, "fn go() -> u32\n\nDocs here.", "code first, then the docs");
+
+    // symbols: nested outline indented one level per depth, lines 1-based as always.
+    assert!(out.3.ok, "lsp_symbols failed: {}", out.3.output);
+    assert_eq!(
+        out.3.output,
+        "    1  function outer\n      2  method inner  () -> u32",
+        "nested outline, indented one level per depth"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A server without a provider must be told about by name: the model then knows to fall back to
+/// `search`/`read` instead of concluding the symbol does not exist. (The diagnostics-only fake
+/// from `hello_lsp` advertises no navigation providers at all.)
+#[test]
+fn an_unadvertised_provider_is_named_in_the_error() {
+    let Some(py) = python() else {
+        eprintln!("skipping provider_check: no python3 on PATH");
+        return;
+    };
+    let dir = std::env::temp_dir().join("re-test-lsp-nocap");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("diag_only_ls.py");
+    std::fs::write(&script, FAKE_SERVER).unwrap();
+    let source = dir.join("hello.rs");
+    std::fs::write(&source, "fn main() {}\n").unwrap();
+
+    let mut cmds = BTreeMap::new();
+    cmds.insert(
+        "rs".to_string(),
+        re::config::LspServerCmd {
+            command: py.to_str().unwrap().to_string(),
+            args: vec![script.to_string_lossy().into_owned()],
+        },
+    );
+    let cfg = re::config::LspConfig {
+        enabled: true,
+        commands: cmds,
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let out = rt.block_on(async {
+        let mgr = std::sync::Arc::new(re::lsp::LspManager::new(cfg, dir.clone()));
+        let mut reg = re::tools::Registry::new(dir.clone(), &[]);
+        reg.set_lsp(Some(mgr));
+        reg.run(
+            "lsp_definition",
+            &serde_json::json!({ "path": "hello.rs", "line": 1 }),
+        )
+        .await
+    });
+
+    // A failed query is a normal tool failure (the turn keeps going), and its message names both
+    // the server and the capability it lacks, so the model can fall back to `search`/`read`.
+    assert!(!out.ok, "a missing provider must not look like success");
+    assert!(
+        out.output.contains("definitionProvider"),
+        "the error must name the missing capability: {}",
+        out.output
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

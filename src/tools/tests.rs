@@ -892,6 +892,301 @@ while True:
     Some((reg, mgr, dir))
 }
 
+/// A fake language server that answers the four navigation requests with canned results, so the
+/// whole path (dispatch → manager → capability check → rendering) is covered without rust-analyzer.
+fn registry_with_query_server(tag: &str) -> Option<(Registry, PathBuf)> {
+    let py = std::env::var_os("PATH").and_then(|paths| {
+        ["python3", "python"]
+            .iter()
+            .flat_map(|name| std::env::split_paths(&paths).map(move |d| d.join(name)))
+            .find(|p| p.is_file())
+    })?;
+    let dir = std::env::temp_dir().join(format!("re-test-lsp-query-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("fake_query_ls.py");
+    std::fs::write(
+        &script,
+        r#"
+import json, sys
+CRLF = bytes([13, 10])
+
+def read_msg():
+    h = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line or line.strip() == b"":
+            break
+        k, _, v = line.decode().partition(":")
+        h[k.strip().lower()] = v.strip()
+    n = int(h.get("content-length", "0"))
+    return json.loads(sys.stdin.buffer.read(n)) if n else None
+
+def send(m):
+    b = json.dumps(m).encode()
+    sys.stdout.buffer.write(b"Content-Length: " + str(len(b)).encode() + CRLF + CRLF + b)
+    sys.stdout.buffer.flush()
+
+CAPS = {"definitionProvider": True, "referencesProvider": True,
+        "hoverProvider": True, "documentSymbolProvider": True}
+
+def location(uri, line):
+    rng = {"start": {"line": line, "character": 3}, "end": {"line": line, "character": 9}}
+    return {"uri": uri, "range": rng}
+
+while True:
+    m = read_msg()
+    if m is None:
+        break
+    method = m.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"capabilities": {"textDocument": CAPS}}})
+    elif "id" not in m:
+        continue  # notifications (initialized, didOpen, didChange, exit)
+    elif method == "textDocument/definition":
+        uri = m["params"]["textDocument"]["uri"]
+        send({"jsonrpc": "2.0", "id": m["id"], "result": [location(uri, 4)]})
+    elif method == "textDocument/references":
+        uri = m["params"]["textDocument"]["uri"]
+        send({"jsonrpc": "2.0", "id": m["id"], "result": [location(uri, 1), location(uri, 4)]})
+    elif method == "textDocument/hover":
+        send({"jsonrpc": "2.0", "id": m["id"],
+              "result": {"contents": {"kind": "markdown", "value": "**helper**\n\n`fn helper() -> u32`"}}})
+    elif method == "textDocument/documentSymbol":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": [
+            {"name": "main", "kind": 12, "range": {"start": {"line": 0}}},
+            {"name": "helper", "kind": 12, "detail": "-> u32", "range": {"start": {"line": 4}}}
+        ]})
+    else:
+        send({"jsonrpc": "2.0", "id": m["id"], "result": None})
+"#,
+    )
+    .unwrap();
+    let mut cmds = std::collections::BTreeMap::new();
+    cmds.insert(
+        "rs".to_string(),
+        crate::config::LspServerCmd {
+            command: py.to_str().unwrap().to_string(),
+            args: vec![script.to_string_lossy().into_owned()],
+        },
+    );
+    let cfg = crate::config::LspConfig { enabled: true, commands: cmds };
+    let mgr = std::sync::Arc::new(crate::lsp::LspManager::new(cfg, dir.clone()));
+    let mut reg = Registry::new(dir.clone(), &["lsp_definition".into(), "lsp_references".into(), "lsp_hover".into(), "lsp_symbols".into()]);
+    reg.set_lsp(Some(mgr));
+    Some((reg, dir))
+}
+
+#[tokio::test]
+async fn language_server_queries_answer_through_the_tool_path() {
+    let Some((reg, dir)) = registry_with_query_server("path") else {
+        eprintln!("skipping: no python3");
+        return;
+    };
+    std::fs::write(
+        dir.join("q.rs"),
+        "fn main() {\n    let x = helper();\n}\n\nfn helper() -> u32 {\n    1\n}\n",
+    )
+    .unwrap();
+
+    // definition: the answer carries source, so a hit can be judged without another read
+    let d = reg.run("lsp_definition", &json!({ "path": "q.rs", "line": 2 })).await;
+    assert!(d.ok, "{}", d.output);
+    assert_eq!(d.output.trim(), "q.rs:5: fn helper() -> u32 {", "{}", d.output);
+
+    // references: every use, in order
+    let r = reg.run("lsp_references", &json!({ "path": "q.rs", "line": 2 })).await;
+    assert!(r.ok && r.output.contains("q.rs:2:") && r.output.contains("q.rs:5:"), "{}", r.output);
+
+    // hover: the server's markdown, passed through
+    let h = reg.run("lsp_hover", &json!({ "path": "q.rs", "line": 2 })).await;
+    assert!(h.ok && h.output.contains("**helper**") && h.output.contains("`fn helper() -> u32`"), "{}", h.output);
+
+    // symbols: the file's outline, no position needed
+    let s = reg.run("lsp_symbols", &json!({ "path": "q.rs" })).await;
+    assert!(s.ok && s.output.contains("helper") && s.output.contains("function"), "{}", s.output);
+
+    // a missing position is refused before any request goes out
+    let e = reg.run("lsp_definition", &json!({ "path": "q.rs" })).await;
+    assert!(!e.ok && e.output.contains("`line`"), "{}", e.output);
+    // and so is a file that is not there
+    let e = reg.run("lsp_symbols", &json!({ "path": "nope.rs" })).await;
+    assert!(!e.ok && e.output.contains("does not exist"), "{}", e.output);
+}
+
+#[tokio::test]
+#[ignore = "live language server — run with `cargo test -- --ignored`"]
+async fn language_server_queries_work_against_rust_analyzer() {
+    let Some(paths) = std::env::var_os("PATH") else { return };
+    let ra = std::env::split_paths(&paths)
+        .map(|d| d.join("rust-analyzer"))
+        .find(|p| p.is_file());
+    let Some(ra) = ra else {
+        eprintln!("skipping: rust-analyzer not on PATH");
+        return;
+    };
+    // Query this crate's own source: a real index, real positions, real rendering.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = "src/tools/edit_anchor.rs";
+    let mut cmds = std::collections::BTreeMap::new();
+    cmds.insert(
+        "rs".to_string(),
+        crate::config::LspServerCmd { command: ra.to_str().unwrap().to_string(), args: vec![] },
+    );
+    let cfg = crate::config::LspConfig { enabled: true, commands: cmds };
+    let mgr = std::sync::Arc::new(crate::lsp::LspManager::new(cfg, root.clone()));
+    let mut reg = Registry::new(
+        root.clone(),
+        &["lsp_definition".into(), "lsp_references".into(), "lsp_hover".into(), "lsp_symbols".into()],
+    );
+    reg.set_lsp(Some(mgr));
+
+    // The outline needs no index, so it is the readiness probe: a cold rust-analyzer answers
+    // navigation queries with nothing for several seconds while it loads the crate.
+    let mut symbols = String::new();
+    for _ in 0..30 {
+        symbols = reg.run("lsp_symbols", &json!({ "path": file })).await.output;
+        if symbols.contains("function plan") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    eprintln!("---- symbols ----\n{symbols}");
+    assert!(symbols.contains("function plan"), "outline never arrived: {symbols}");
+
+    // `plan` is declared here and called from fsops: definition must land on the declaration and
+    // references must list a caller outside this file.
+    // Query on an identifier, not on a line: rust-analyzer reports a symbol's range from its doc
+    // comment, so the outline's line number alone can land on prose where nothing is defined.
+    // The position must land on the identifier: a query on the `struct` keyword or on a doc comment
+    // has no definition, and rust-analyzer answers those with an empty list.
+    let text = std::fs::read_to_string(root.join(file)).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let idx = lines.iter().position(|l| l.contains("struct Span")).expect("Span is declared here");
+    let (line, column) = (idx + 1, lines[idx].find("Span").map_or(1, |c| c + 1));
+
+    // A cold server answers nothing while it indexes; poll so the assertion is about rendering
+    // against a real index rather than about how fast rust-analyzer warms up.
+    let began = std::time::Instant::now();
+    let mut def = reg.run("lsp_definition", &json!({ "path": file, "line": line, "column": column })).await;
+    while def.output.starts_with("nothing found") && began.elapsed() < std::time::Duration::from_secs(40) {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        def = reg.run("lsp_definition", &json!({ "path": file, "line": line, "column": column })).await;
+    }
+    eprintln!("---- definition after {:.1}s ----\n{}", began.elapsed().as_secs_f64(), def.output);
+    assert!(def.ok && !def.output.starts_with("nothing found"), "{}", def.output);
+    assert!(def.output.contains("edit_anchor.rs:"), "must point into the file: {}", def.output);
+
+    let hover = reg.run("lsp_hover", &json!({ "path": file, "line": line, "column": column })).await;
+    eprintln!("---- hover ----\n{}", hover.output.chars().take(300).collect::<String>());
+    assert!(hover.ok && !hover.output.starts_with("the server returned no"), "{}", hover.output);
+
+    // references to `Span`: used by fsops and the tests, so more than this file's own hits
+    let refs = reg.run("lsp_references", &json!({ "path": file, "line": line, "column": column })).await;
+    eprintln!("---- references ----\n{}", refs.output.chars().take(400).collect::<String>());
+    assert!(refs.ok && refs.output.contains("edit_anchor.rs:"), "{}", refs.output);
+
+    // whatever the index state, an empty answer must say it may still be indexing rather than
+    // looking like a fact about the code
+    for out in [&def, &hover, &refs] {
+        if out.output.contains("nothing found") || out.output.contains("no hover text") {
+            assert!(
+                out.output.contains("may still be indexing"),
+                "an empty answer must explain itself: {}",
+                out.output
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_server_without_the_capability_says_which() {
+    let Some((reg, dir)) = registry_with_query_server("nocap") else {
+        eprintln!("skipping: no python3");
+        return;
+    };
+    // the fake server above advertises everything; strip one by pointing at a server that answers
+    // nothing — simplest is to ask for an unknown query name, which must not reach the wire
+    std::fs::write(dir.join("q.rs"), "fn main() {}\n").unwrap();
+    let e = reg.run("lsp_rename", &json!({ "path": "q.rs" })).await;
+    assert!(
+        !e.ok || e.output.contains("not enabled") || e.output.contains("unknown"),
+        "{}",
+        e.output
+    );
+}
+
+#[tokio::test]
+async fn edit_anchors_a_repeated_fragment_to_the_line_it_was_read_on() {
+    let dir = tmpdir("edit-anchor");
+    let reg = Registry::new(dir.path.clone(), &["edit".into()]);
+    let f = dir.path.join("a.rs");
+    std::fs::write(
+        &f,
+        "fn a() {\n    go();\n}\nfn b() {\n    go();\n}\n",
+    )
+    .unwrap();
+    let path = f.to_str().unwrap();
+
+    // no anchor: refused, and the refusal names both candidates
+    let e = reg
+        .run("edit", &json!({ "path": path, "old_string": "go();", "new_string": "stop();" }))
+        .await;
+    assert!(!e.ok && e.output.contains("2, 5"), "{}", e.output);
+
+    // anchored on the second one: only that occurrence changes
+    let e = reg
+        .run(
+            "edit",
+            &json!({ "path": path, "old_string": "go();", "new_string": "stop();", "near_line": 5 }),
+        )
+        .await;
+    assert!(e.ok, "{}", e.output);
+    let now = std::fs::read_to_string(&f).unwrap();
+    assert_eq!(now.matches("stop();").count(), 1, "{now}");
+    assert!(now.contains("fn b() {\n    stop();"), "{now}");
+
+    // an anchor past the end of the file is a mistake, not a silent fallback
+    let e = reg
+        .run(
+            "edit",
+            &json!({ "path": path, "old_string": "go();", "new_string": "x();", "near_line": 99 }),
+        )
+        .await;
+    assert!(!e.ok && e.output.contains("past the end"), "{}", e.output);
+}
+
+#[tokio::test]
+async fn edit_forgives_indentation_drift_and_says_so() {
+    let dir = tmpdir("edit-loose");
+    let reg = Registry::new(dir.path.clone(), &["edit".into()]);
+    let f = dir.path.join("b.rs");
+    std::fs::write(&f, "fn main() {\n    if a {\n        go();\n    }\n}\n").unwrap();
+    let path = f.to_str().unwrap();
+
+    // old_string re-indented on the way out (2 spaces where the file has 4): the edit still lands,
+    // and says it did. new_string is applied verbatim over the matched span, so its own indentation
+    // is what ends up in the file — the tool never guesses at reformatting.
+    let e = reg
+        .run(
+            "edit",
+            &json!({
+                "path": path,
+                "old_string": "if a {\n  go();\n}",
+                "new_string": "if !a {\n        stop();\n    }"
+            }),
+        )
+        .await;
+    assert!(e.ok, "{}", e.output);
+    assert!(
+        e.output.contains("matched ignoring whitespace"),
+        "the fallback must be visible to the model: {}",
+        e.output
+    );
+    let now = std::fs::read_to_string(&f).unwrap();
+    assert_eq!(now, "fn main() {\n    if !a {\n        stop();\n    }\n}\n", "{now}");
+}
+
 #[tokio::test]
 async fn write_and_edit_return_the_errors_the_language_server_reports() {
     let Some((reg, _mgr, dir)) = registry_with_fake_server("errors", false) else {

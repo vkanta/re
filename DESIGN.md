@@ -96,7 +96,8 @@ top_k = 20         # passed through in the request body; servers ignore unknown 
 prompt = "You are re, ...see DEFAULT_SYSTEM_PROMPT"
 
 [agent]
-allow_tools = ["search", "read", "write", "edit", "bash", "web_fetch", "task"]
+allow_tools = ["search", "read", "write", "edit", "lsp_definition", "lsp_references",
+               "lsp_hover", "lsp_symbols", "bash", "web_fetch", "task"]
 subagents = true     # the `task` tool; false removes it even if listed above
 max_parallel = 2     # most subagents one `task` call may spawn at once (hard cap 8);
                      # also editable from the in-app Settings page (agent.max_parallel row)
@@ -174,9 +175,11 @@ so plainly because models otherwise default to shell habits learned elsewhere.
 | `search` | `pattern`, `path?`, `glob?`, `max_results?≤500` | regex over files via `ignore::WalkBuilder` (respects `.gitignore`); skips >1 MB and binary; emits `rel/path:LINE:text`; default 200 results |
 | `read` | `path`, `start_line?`, `end_line?` | numbered lines `   12→code`; binary detect = NUL in first 8 KB → error; 30 KB cap with note |
 | `write` | `path`, `content` | creates parents; **diff against previous content when the file existed** |
-| `edit` | `path`, `old_string`, `new_string`, `replace_all?` | exact literal match; 0 matches → error; >1 without `replace_all` → error with count; returns unified diff of the whole file (context 3) |
+| `edit` | `path`, `old_string`, `new_string`, `replace_all?`, `near_line?` | exact literal match first (`src/tools/edit_anchor.rs`); only if that finds nothing does a whitespace-insensitive pass try, collapsing runs and trimming both sides so drifted indentation still matches — the result then says `(matched ignoring whitespace differences)`. Several candidates: `replace_all` takes them all, `near_line` picks the closest by line distance, an exact tie is refused rather than guessed. Replacement is verbatim over the matched span (no re-indentation); returns unified diff of the whole file (context 3) |
 | `bash` | `command`, `timeout?≤300s (default 60)` | runs `/bin/sh -c` in the workspace root; output = exit code + stdout/stderr, each stream capped at 8 KB; non-zero exit or timeout → failed outcome with a one-line summary |
 | `web_fetch` | `url`, or `query` + `max_results?≤20 (default 8)` | **Fetch** (`url`): http(s) only, every redirect hop resolved and vetted for public addresses before curl is pinned to it with `--resolve`; body capped at 5 MB; HTML → readable text (script/style/nav dropped, `<main>`/`<article>` preferred over page chrome), JSON/text passed through, binaries refused. **Search** (`query`): keyless endpoints fetched via **curl** (its browser-like TLS fingerprint passes bot checks that embedded clients fail), tried in order until one answers with organic results — Bing's *structured* feeds first (`search?format=rss`, then `format=json`, both carrying the real destination URL so no redirect has to be decoded), then Bing HTML and DuckDuckGo's HTML endpoint as a last resort; numbered title/url/snippet lines, snippet cut on word boundaries (~40 words); 30 s timeout per provider; challenge pages detected (unambiguous markers in a small body only — a large page that merely mentions "captcha" is content) and skipped; all providers blocked → error naming each one instead of reporting "no results" |
+| `lsp_definition` / `lsp_references` / `lsp_hover` | `path`, `line`, `column?` (1-based in and out; LSP counts from 0) | read-only language-server questions over the client that already runs for diagnostics (`LspManager::request_for`, which starts the server, syncs the file and checks the provider capability first). Locations render as `path:line:` plus the source line so a hit can be judged without another `read`; capped at 60 with the rest counted. A server that has just started answers nothing while it indexes: the tool waits up to 5 s with backoff, then says `(may still be indexing)` rather than reporting a miss |
+| `lsp_symbols` | `path` | one file's outline — nested `DocumentSymbol[]` indented by depth, flat `SymbolInformation[]` handled too (rust-analyzer answers that shape when the client declares no hierarchical support); kinds are the protocol's own numbering, capped at 300 entries |
 | `task` | `tasks: [{task, agent?}]` (1..=`max_parallel`, default cap 2, hard cap 8) | spawns one throwaway [`Agent`] per entry, all run concurrently (`join_all`); see "Subagents" below |
 
 Diff semantics: computed *before* writing for `edit`; after reading old content for
@@ -199,7 +202,8 @@ Mechanics:
 - Each `task` call builds one fresh `Agent` per entry — own `Registry`, own (empty) history
   — and drives it with `Agent::run_turn` exactly like a normal top-level turn, just with a
   short, role-specific system prompt instead of the user's configured one.
-- `scout` gets a fixed read-only tool list (`search`, `read`, `web_fetch`) and, when
+- `scout` gets a fixed read-only tool list (`search`, `read`, the four `lsp_*` queries,
+  `web_fetch`) and, when
   configured, a cheaper model (`[agent].scout_model`); `worker` gets the parent's full tool
   list minus `task` itself (depth-1 only — no recursive spawning) and always the parent
   model, since it may edit files.

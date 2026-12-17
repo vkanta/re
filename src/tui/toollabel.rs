@@ -78,6 +78,15 @@ pub fn target(name: &str, preview: &str) -> Option<String> {
             )
         }
         "write" | "edit" => str_field(preview, "path"),
+        // `lsp_definition src/agent.rs:150` — the position is what makes the row readable
+        "lsp_definition" | "lsp_references" | "lsp_hover" => {
+            let path = str_field(preview, "path")?;
+            Some(match num_field(preview, "line") {
+                Some(l) => format!("{path}:{l}"),
+                None => path,
+            })
+        }
+        "lsp_symbols" => str_field(preview, "path"),
         "bash" => str_field(preview, "command").map(|c| clip(c.trim(), 60)),
         "web_fetch" => str_field(preview, "url")
             .or_else(|| str_field(preview, "query").map(|q| format!("“{}”", clip(&q, 50)))),
@@ -163,6 +172,15 @@ mod tests {
             label("bash", r#"{"command": "cargo te"#, 10),
             "{\"command\"…"
         );
+    }
+
+    #[test]
+    fn language_server_queries_show_path_and_line() {
+        let p = r#"{"path": "src/agent.rs", "line": 150, "column": 9}"#;
+        assert_eq!(target("lsp_definition", p).unwrap(), "src/agent.rs:150");
+        assert_eq!(target("lsp_references", p).unwrap(), "src/agent.rs:150");
+        assert_eq!(target("lsp_hover", r#"{"path": "a.rs"}"#).unwrap(), "a.rs");
+        assert_eq!(target("lsp_symbols", r#"{"path": "a.rs"}"#).unwrap(), "a.rs");
     }
 
     #[test]

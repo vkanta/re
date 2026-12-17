@@ -8,6 +8,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Language-server queries as tools**: `lsp_definition`, `lsp_references`, `lsp_hover` and
+  `lsp_symbols` let the model ask the server that already runs for diagnostics instead of guessing
+  from text — where a symbol is defined, every use of it across the project (with the source line
+  beside each hit), its type and docs at a position, and one file's outline. Positions are 1-based in
+  both directions to match `read`; servers are checked for the capability before a request goes out,
+  answers are capped, and a server that has just started (rust-analyzer, gopls and jdtls all answer
+  nothing until they have indexed) is waited for briefly and then says so rather than reporting a
+  miss. Read-only, so `scout` subagents get them too; enabled by default and appended to existing
+  configs by `re init --upgrade`.
+- **Anchored edits**: `edit` takes an optional `near_line` — the line the fragment was on when it was
+  read — which resolves a repeated fragment by proximity instead of refusing, and reports when it
+  landed somewhere other than the line asked for. When no exact match exists, a whitespace-insensitive
+  pass tries: indentation or line breaks that drifted between read and write no longer fail the edit,
+  and the result says `(matched ignoring whitespace differences)` so the model knows the text was not
+  literal. An exact tie is still refused rather than guessed.
 - **Parallel subagents (`task` tool)**: the model can fan independent work out to run
   concurrently instead of serially. `scout` subagents are read-only (`search`/`read`/
   `web_fetch`) and can use a cheaper model (`[agent].scout_model`); `worker` subagents get

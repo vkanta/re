@@ -155,6 +155,33 @@ pub(crate) fn path_to_uri(path: &Path) -> String {
     format!("file://{}", abs.display())
 }
 
+/// The inverse of [`path_to_uri`]: a `file://` URI back to a path, with percent escapes undone.
+/// Anything that is not a file URI (a server quoting an http or untitled document) comes back as
+/// the raw string trimmed of its scheme, so a caller can still show it.
+pub(crate) fn uri_to_path(uri: &str) -> String {
+    let Some(rest) = uri.strip_prefix("file://") else {
+        return uri.to_string();
+    };
+    let mut out = String::with_capacity(rest.len());
+    let mut bytes = rest.bytes().peekable();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex: Option<u8> = (0..2)
+                .map(|_| bytes.next())
+                .collect::<Option<Vec<u8>>>()
+                .and_then(|v| String::from_utf8(v).ok())
+                .and_then(|s| u8::from_str_radix(&s, 16).ok());
+            match hex {
+                Some(byte) => out.push(byte as char),
+                None => out.push('%'), // truncated escape: keep what we have
+            }
+            continue;
+        }
+        out.push(b as char);
+    }
+    out
+}
+
 pub(crate) fn encode_frame(msg: &Value) -> Vec<u8> {
     crate::mcp::encode_frame(msg)
 }

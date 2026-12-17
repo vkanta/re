@@ -2,10 +2,10 @@
 //!
 //! A subagent is a fresh [`crate::agent::Agent`] (its own history, its own tool registry)
 //! spun up for exactly one instruction and discarded afterward — it never sees the parent's
-//! conversation, only the text in `task` plus the workspace's `AGENTS.md`. `scout` agents get
-//! a read-only tool set (search/read/web_fetch) and may use a cheaper model; `worker` agents
-//! get the parent's full tool set and always use the parent model, since they may edit files
-//! and need full capability.
+//! conversation, only the text in `task` plus the workspace's `AGENTS.md`. `scout` agents get a
+//! read-only tool set (search/read, the lsp_* queries, web_fetch) and may use a cheaper model;
+//! `worker` agents get the parent's full tool set and always use the parent model, since they may
+//! edit files and need full capability.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,8 +20,9 @@ use crate::tools::{Registry, ToolOutcome};
 /// Shown to the model as the `task` tool's description.
 pub const TOOL_DESCRIPTION: &str = "Run one or more subagents in parallel, each on its own \
 self-contained instruction. Use this to fan out independent research or edits instead of doing \
-them serially yourself. A scout agent is read-only and cheap (search/read/web_fetch); a worker \
-agent can edit files and run commands. Each subagent sees ONLY its `task` text plus AGENTS.md — \
+them serially yourself. A scout agent is read-only and cheap (search/read, the lsp_* queries, \
+web_fetch); a worker agent can edit files and run commands. Each subagent sees ONLY its `task` \
+text plus AGENTS.md — \
 it has no access to this conversation, so include every fact it needs (file paths, what you \
 already found, what result you expect). Returns each subagent's final answer, in order.";
 
@@ -40,8 +41,18 @@ const RESULT_CAP_CHARS: usize = 4_000;
 /// that subagent; siblings and the parent turn are untouched (see `run_one`).
 const SUBAGENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
 
-/// Read-only tools offered to `scout` subagents.
-const SCOUT_TOOLS: &[&str] = &["search", "read", "web_fetch"];
+/// Read-only tools offered to `scout` subagents: workspace search and reads, the read-only
+/// language-server queries (definition/references/hover/outline) and the web. No file writes, no
+/// shell — a scout cannot change anything even if asked to.
+const SCOUT_TOOLS: &[&str] = &[
+    "search",
+    "read",
+    "lsp_definition",
+    "lsp_references",
+    "lsp_hover",
+    "lsp_symbols",
+    "web_fetch",
+];
 
 const SYSTEM_PROMPT: &str = "You are a subagent spawned by a coding agent to carry out one \
 self-contained task. You have no memory of any other conversation — everything you need is in \
