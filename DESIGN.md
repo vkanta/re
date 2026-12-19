@@ -444,9 +444,14 @@ bar, folded thinking, tool-row rendering and the help-overlay completeness check
 unit-tested without a terminal (`TestBackend` for the overlays), including the transcript window:
 which rows a scroll offset shows, that a window starting mid-block skips exactly the rows above it,
 and that the render cache rebuilds only what changed (the streaming block, a toggled fold flag, an
-in-place tool-status update). Behaviour that crosses the
-event loop (queue draining, cancel discarding the queue, `@path` reaching the model, expand and
-fold keys) was verified in a real PTY against a scripted fake OpenAI server.
+in-place tool-status update.
+
+**Not covered by automated tests**: behaviour that only exists once the event loop is running —
+queue draining, cancel discarding the queue, `@path` reaching the model, expand/fold keys, and the
+wiring between an agent event and the transcript block it should produce. Those were checked by hand
+in a terminal during development; there is no PTY harness in the repository (no `portable_pty`/`pyte`
+dependency, nothing under `tests/` that spawns the binary), so treat them as manually verified rather
+than regression-tested. Rebuilding that harness is the largest single testing gap here — see TODO.md.
 The agent loop's failure paths are tested against plain TCP servers that misbehave on cue: a
 server that refuses, one that hangs up mid-body, one that streams a real answer and then dies late
 (the larger retry budget), one that closes cleanly with no `[DONE]` (a truncated answer must not be
@@ -455,8 +460,10 @@ keeps its finished rounds instead of rolling them back. Ignored live tests (run 
 --ignored`) drive the real network: web SERP
 fetch through curl and — against a running llmster — that `reasoning_effort: "none"` streams
 no reasoning chunks while `"high"` does.
-E2E: a local mock llmster (SSE chat completions with one scripted tool call) driven through
-the real TUI in a PTY — verify streaming render, tool execution, diff display, settings save.
-Session behavior is smoke-tested the same way (pyte screen assertions): auto-resume replay,
-`ctrl+o` picker rows/footer, `--new` suppression, input wrapping, and that a
-second instance skips a locked session until the first exits cleanly.
+Integration tests (`tests/`) cover the pieces that can be driven without a terminal: the Copilot
+auth/device-flow codec against a stub GitHub API, the LSP client end to end against fake language
+servers written in Python (start → handshake → didOpen → diagnostics, provider capability gating,
+the navigation tools), and MCP framing. The agent loop's failure paths are covered by plain TCP
+servers that misbehave on cue (see above). What is *not* automated is the TUI itself: no test spawns
+`re` in a PTY, so streaming render, tool-row display, diff viewer layout, `/clear`, session resume and
+the locked-session check are verified only by hand.

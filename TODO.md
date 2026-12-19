@@ -238,5 +238,12 @@ is interrupted.
       The four pre-existing clippy warnings in `tui/complete.rs` were fixed so `-D warnings` is real.
 - [ ] Enforce MSRV (`rust-version = 1.85`) in CI once measured: the refreshed lockfile's dependencies
       may now require a newer compiler, which would make an unverified floor job fail for non-defects.
+- [ ] **PTY end-to-end harness** — DESIGN.md used to claim E2E coverage ("driven through the real TUI
+      in a PTY", "pyte screen assertions") that does not exist in this repository; corrected 2026-12-19.
+      Rebuilding it is worth doing: it is the only way to test event-loop wiring (queue draining, cancel
+      discarding the queue, `@path` reaching the model, expand/fold keys) and the render/event interaction
+      that unit tests cannot reach. Needs a pty dependency (`portable_pty`) plus a scripted fake OpenAI
+      server; screen assertions would cover streaming render, tool rows, diff viewer, `/clear`, session
+      resume and the locked-session check.
 - [ ] `cargo fmt`: the repo is not rustfmt-clean, so CI cannot gate on it yet. A one-off
       `cargo fmt` + review commit would unlock that check (and end the "don't run fmt" habit).
