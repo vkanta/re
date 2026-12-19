@@ -247,3 +247,34 @@ is interrupted.
       resume and the locked-session check.
 - [ ] `cargo fmt`: the repo is not rustfmt-clean, so CI cannot gate on it yet. A one-off
       `cargo fmt` + review commit would unlock that check (and end the "don't run fmt" habit).
+
+---
+
+# Done — `src/agent.rs` split into a module tree (2026-12-19)
+
+The last file over the 800-line rule (1013 non-test lines). Now:
+
+| module | non-test lines | what it holds |
+| --- | --- | --- |
+| `agent/mod.rs` | 56 | facade: `Agent`, `TurnConfig`, re-exports keeping `crate::agent::*` paths unchanged |
+| `agent/turn.rs` | 539 | the loop, tool rounds, retry policy, rollback rules, stream draining + its tests |
+| `agent/compact.rs` | 192 | compaction: split point, summary rendering, token estimate, `Agent::compact` |
+| `agent/timing.rs` | 110 | decode accounting (`DecodeSample`, `turn_timing`) + its tests |
+| `agent/suggest.rs` | 70 | as-you-type prompt continuation |
+| `agent/messages.rs` | 65 | history entries, output capping, first-line summaries |
+| `agent/events.rs` | 73 | `AgentEvent`, `NoteKind` |
+
+- [x] Tests moved with the code they cover (AGENTS.md rule): timing tests to `timing.rs`, compaction and
+      summary tests to `compact.rs`, `cap_output` test to `messages.rs`, the whole retry/rollback harness
+      (fake TCP servers) to `turn.rs`. 415 unit + 17 integration tests pass unchanged; clippy clean under
+      `-D warnings`.
+- [x] Public surface preserved: `crate::agent::{Agent, AgentEvent, NoteKind, TurnConfig, cap_output,
+      first_line, compaction_split, COMPACT_KEEP_TAIL, estimate_history_tokens}` all still resolve, so no
+      caller outside the module changed.
+
+## Still open from this refactor
+
+- [ ] `run_turn` is 199 lines (limit 60) — the largest single function left in the crate along with
+      `mcp::connect` (169), `diff::unified_diff` (137) and `openai::{parse_chunk, chat_stream}`. Splitting
+      it means pulling the per-step body (build request → stream → commit or roll back) into its own
+      function with an explicit state struct; worth doing before the next change to the loop.

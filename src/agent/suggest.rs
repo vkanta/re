@@ -1,0 +1,69 @@
+//! As-you-type prompt continuation: a cheap, short completion of what the user is typing.
+
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::sync::atomic::AtomicBool;
+
+use super::compact::{render_history_for_summary, role_of, truncate_chars};
+use super::Agent;
+use crate::openai::{AssistantTurn, ReasoningEffort, SamplingParams};
+
+/// System prompt for the as-you-type prompt continuation request.
+const SUGGEST_PROMPT: &str = "\
+You autocomplete the message a user is typing to a coding agent. Continue it from exactly \
+where it stops, using the conversation for context. Output only the continuation: no quotes, \
+no repetition of the typed text, no explanation, at most 12 words, one line. If you cannot \
+predict a useful continuation, output nothing.";
+
+/// Recent messages shown to the model as context for a continuation, and the per-message cap.
+const SUGGEST_CONTEXT_MESSAGES: usize = 4;
+const SUGGEST_CONTEXT_CHARS: usize = 400;
+
+/// Tokens the continuation may use (it is a handful of words).
+const SUGGEST_MAX_TOKENS: u32 = 32;
+
+impl Agent {
+    /// Ask the model how the half-typed prompt `typed` continues, given the tail of `history`.
+    /// Returns the raw model text (the caller cleans it). Cheap by construction: a short context,
+    /// no tools, no thinking, `SUGGEST_MAX_TOKENS` tokens. Cancel by aborting the task.
+    pub async fn complete_prompt(
+        &self,
+        model: &str,
+        history: &[Value],
+        typed: &str,
+    ) -> Result<String> {
+        let tail = &history[history.len().saturating_sub(SUGGEST_CONTEXT_MESSAGES)..];
+        let context: Vec<Value> = tail
+            .iter()
+            .filter(|m| matches!(role_of(m), Some("user") | Some("assistant")))
+            .map(|m| {
+                let text = m.get("content").and_then(Value::as_str).unwrap_or("");
+                json!({ "role": role_of(m).unwrap_or("user"),
+                        "content": truncate_chars(text, SUGGEST_CONTEXT_CHARS) })
+            })
+            .collect();
+        let user = format!(
+            "Conversation so far:\n{}\nThe user has typed this so far:\n<<<{typed}>>>\nContinue it.",
+            render_history_for_summary(&context)
+        );
+        let messages = vec![
+            json!({ "role": "system", "content": SUGGEST_PROMPT }),
+            json!({ "role": "user", "content": user }),
+        ];
+        let params = SamplingParams {
+            temperature: 0.2,
+            top_p: 1.0,
+            top_k: None,
+            max_tokens: Some(SUGGEST_MAX_TOKENS),
+        };
+        let cancel = AtomicBool::new(false);
+        let llm = self.llm.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut src = llm
+            .chat_stream(model, &messages, &[], &params, Some(ReasoningEffort::None_))
+            .await?;
+        let mut turn = AssistantTurn::default();
+        while let Some(ev) = src.next_event(&cancel).await? {
+            turn.apply(&ev);
+        }
+        Ok(turn.content)
+    }}
