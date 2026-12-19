@@ -323,6 +323,16 @@ stateDiagram-v2
   Settings --> Main : Ctrl+S save / Esc discard
 ```
 
+Frame cost is proportional to what is *visible*, not to how long the session is. `App::rendered` holds,
+per block, a fingerprint (`tui::block_fingerprint`: variant, every string it carries, tool status and diff
+stats, the fold flags and the measuring width) plus its wrapped height — so scrolling stays exact however
+long the transcript gets, on 8 bytes of height per block. Rendered *lines* are kept only for blocks within
+a couple of viewports of the scroll position and re-rendered when scrolled back to (`evict_far_blocks` /
+`ensure_lines`), which bounds memory by the window instead of by the session. Only blocks intersecting the
+visible rows are assembled into a frame: a stream therefore re-renders one block per frame, not all of them. `tui/render/bench.rs` measures it (`cargo test --release bench:: -- --nocapture`) so a change
+that makes drawing scale with session length shows up as a number rather than as lag nobody can pin
+down; the ceiling test asserts an 800-block streaming frame stays well inside a 60 fps budget.
+
 Layout: title bar (model, thinking level, session; `ctx N%` when the sidebar is hidden) ·
 transcript (scrollable, word-wrapped) · input box · status line. Transcript blocks: user
 prompt, thinking (open while streaming, folded to one line afterwards), assistant text, tool
@@ -431,7 +441,10 @@ the `ctrl+r` helpers (`histsearch.rs`), the bounded queue (`queue.rs`), `@path` 
 (`mention.rs`: traversal and symlink escapes, binary/non-UTF-8, size and count limits, split
 round-trip), tool labels, scroll maths, the readline editor primitives, the priority-fit status
 bar, folded thinking, tool-row rendering and the help-overlay completeness check are pure and
-unit-tested without a terminal (`TestBackend` for the overlays). Behaviour that crosses the
+unit-tested without a terminal (`TestBackend` for the overlays), including the transcript window:
+which rows a scroll offset shows, that a window starting mid-block skips exactly the rows above it,
+and that the render cache rebuilds only what changed (the streaming block, a toggled fold flag, an
+in-place tool-status update). Behaviour that crosses the
 event loop (queue draining, cancel discarding the queue, `@path` reaching the model, expand and
 fold keys) was verified in a real PTY against a scripted fake OpenAI server.
 The agent loop's failure paths are tested against plain TCP servers that misbehave on cue: a

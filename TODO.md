@@ -193,3 +193,38 @@ is interrupted.
   then hangs up). The two stall-guard tests share `silent_after(head, idle_ms, first_token_ms)` in
   `src/openai.rs`.
 - Cost: the late-budget test really waits out its backoffs (~7 s); the suite is ~15 s now.
+
+---
+
+# Done — render performance (frame cost no longer scales with session length)
+
+2026-12-12. Measured, fixed, and locked by a benchmark so it cannot silently regress.
+
+- [x] `bench.rs` in the render tree: builds an offline `App`, draws N frames at 50/200/800 blocks
+      idle and streaming, prints ms/frame. Run with `cargo test --release bench:: -- --nocapture`.
+- [x] Per-block render cache (`App::rendered`: block + lines + height + the flags that produced them)
+      replacing `block_heights`; an entry is rebuilt when its block differs (Block gained PartialEq),
+      when alt+t/alt+e changed, or when the measuring width did. Previously *every* block was
+      re-measured every frame while generating.
+- [x] Visible-window assembly: only blocks intersecting the scroll offset are turned into lines, and a
+      window starting mid-block is shifted by exactly the rows above it (`window()` returns both).
+- [x] Numbers (release build, 120x40, 20 frames): 800 blocks streaming 10.6 ms/frame → 0.12; idle
+      1.95 → 0.11. Flat in session length now instead of linear. Debug build: 85.8 → 1.03.
+- [x] tests: window arithmetic (`window()` unit + two end-to-end scroll cases), cache invalidation
+      (unchanged block not re-rendered, streaming block re-rendered, fold toggle, in-place tool-status
+      update), plus the bench ceiling test.
+
+## Follow-ups noticed but not done
+
+- [x] ~~The cache holds a clone of every block's lines~~ — fixed the same day: `Rendered` now keeps a
+      fingerprint plus height per block and holds rendered lines only within ~2 viewports of the scroll
+      position (`evict_far_blocks`, re-rendered by `ensure_lines` when scrolled back to). The tests count
+      renders through a thread-local counter in `render/blocks.rs` instead of guessing from timings.
+- [ ] Fingerprinting walks every block's text each frame, so that part still scales with the session:
+      0.3 ms/frame at 3_000 blocks (release) against 10.6 ms for the whole pre-cache algorithm at 800.
+      Fine; if it ever shows up, an O(1) signature (variant + text length + tool status) would cover every
+      mutation site that exists today (`push_str` on the last block, `on_tool_done`) — but it trades exact
+      detection for speed, so only with a test pinning those call sites.
+- [ ] `measure_lines` caps a single block at 512 wrapped rows (`src/tui/render/mod.rs`), so one very
+      long assistant message measures short and scroll offsets drift slightly for it. Pre-existing;
+      would need a height formula instead of a render-to-measure.

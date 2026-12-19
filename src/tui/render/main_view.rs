@@ -13,7 +13,7 @@ use super::input_box::{draw_completion, draw_input_text, input_metrics};
 use super::sidebar::{draw_sidebar, sidebar_lines};
 use super::status::{phase_of, phase_text, status_line};
 use super::{effort_label, measure_lines, sidebar_visible};
-use crate::tui::App;
+use crate::tui::{App, Rendered, block_fingerprint};
 use crate::tui::theme::Theme;
 
 pub(super) fn draw_main(f: &mut Frame, app: &mut App) {
@@ -54,30 +54,33 @@ pub(super) fn draw_main(f: &mut Frame, app: &mut App) {
     render_status_bar(f, app, status_a, &theme);
 }
 
-/// The transcript viewport: per-block lines with the height cache, scroll offset handling and
-/// the empty-state hint. Mutates the cached heights/scroll because measurement depends on the
-/// final area width.
+/// How far beyond the visible rows rendered lines are kept. Scrolling a screen at a time then finds
+/// everything it needs already drawn, while the cache stays bounded by the viewport instead of by the
+/// session: a 10k-block transcript holds lines for roughly three screens' worth of blocks either way.
+const KEEP_ROWS_BEHIND: usize = 2;
+
+/// The transcript viewport. Three things keep a frame's cost — and its memory — proportional to what
+/// is *visible* rather than to how long the session is: each block's rendering is cached behind a
+/// fingerprint until that block changes, only blocks intersecting the scroll window are assembled, and
+/// lines outside a margin around it are dropped (heights stay, so scrolling stays exact).
 fn render_transcript(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme) {
+    refresh_cache(app, area.width, theme);
+
+    // Scroll first: the window depends on total height, which every entry knows.
+    let offset = scroll_offset(app, area.height as usize);
+    app.view_top = offset;
+
+    // The window starts wherever the scroll position lands — possibly part-way through a block, so
+    // the rows above it are skipped rather than rendered and shifted away.
+    let (visible, skip) = window(&app.rendered, offset, area.height as usize);
+    // Blocks scrolled back into view may have had their lines evicted; render just those.
+    ensure_lines(app, &visible, theme);
     let mut all: Vec<Line<'static>> = Vec::new();
-    if app.block_heights.len() != app.transcript.len() {
-        app.block_heights.resize(app.transcript.len(), 0);
-    }
-    for (i, b) in app.transcript.iter().enumerate() {
-        // Thinking stays open while it streams (last block of a running turn) or when the
-        // user expanded all of it (alt+t); finished blocks fold to one line.
-        let live = app.generating && i + 1 == app.transcript.len();
-        let bl = block_lines(
-            b,
-            theme,
-            !app.thinking_expanded && !live,
-            app.tools_expanded,
-        );
-        // Re-measure everything while generating (blocks mutate), otherwise only on resize.
-        if app.measure_width != area.width || app.generating {
-            app.block_heights[i] = measure_lines(&bl, area.width);
+    for &i in &visible {
+        if let Some(lines) = app.rendered[i].lines.as_ref() {
+            all.extend(lines.iter().cloned());
         }
-        all.extend(bl);
-        all.push(Line::default()); // separator row
+        all.push(Line::default()); // separator row between blocks
     }
     if app.transcript.is_empty() && app.measure_width == 0 {
         all.push(Line::from(Span::styled(
@@ -86,21 +89,117 @@ fn render_transcript(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme) {
         )));
     }
 
-    let offset = scroll_offset(app, area.height as usize);
-    app.view_top = offset;
     f.render_widget(
         Paragraph::new(all)
             .wrap(Wrap { trim: false })
-            .scroll((offset as u16, 0)),
+            .scroll((skip as u16, 0)),
         area,
     );
     app.measure_width = area.width;
+    evict_far_blocks(app, offset, area.height as usize);
+}
+
+/// Bring `app.rendered` in step with the transcript: one entry per block whose stamp and height are
+/// current. An entry is rebuilt when its fingerprint changes — content, fold flags (alt+t / alt+e) or
+/// measuring width — which during a stream means the newest block only. Lines stay wherever they were;
+/// `evict_far_blocks` decides what is worth keeping.
+fn refresh_cache(app: &mut App, width: u16, theme: &Theme) {
+    app.rendered.resize_with(app.transcript.len(), || Rendered {
+        stamp: 0,
+        height: 0,
+        lines: None,
+    });
+    for (i, block) in app.transcript.iter().enumerate() {
+        // Thinking stays open while it streams (last block of a running turn); finished blocks fold.
+        let live = app.generating && i + 1 == app.transcript.len();
+        let collapsed = !app.thinking_expanded && !live;
+        let stamp = block_fingerprint(block, collapsed, app.tools_expanded, width);
+        if app.rendered[i].fresh(stamp) {
+            continue; // content and flags unchanged: height stands, lines are as they were
+        }
+        let lines = block_lines(block, theme, collapsed, app.tools_expanded);
+        let height = measure_lines(&lines, width);
+        app.rendered[i] = Rendered {
+            stamp,
+            height,
+            lines: Some(lines),
+        };
+    }
+}
+
+/// Drop rendered lines for blocks further than [`KEEP_ROWS_BEHIND`] viewports from the window, keeping
+/// their heights and stamps. Bounded memory without bounding what scrolling can show: a block scrolled
+/// back into view has no lines but a valid stamp, so `ensure_lines` re-renders exactly those.
+fn evict_far_blocks(app: &mut App, offset: usize, height: usize) {
+    let keep_from = offset.saturating_sub(KEEP_ROWS_BEHIND * height);
+    let keep_to = offset + (1 + KEEP_ROWS_BEHIND) * height;
+    let mut row = 0usize;
+    for (i, entry) in app.rendered.iter_mut().enumerate() {
+        let rows = entry.height + 1;
+        let inside = row + rows > keep_from && row < keep_to;
+        if !inside {
+            entry.evict_lines();
+        }
+        row += rows;
+        if row >= keep_to {
+            // Everything below is outside the margin too — drop it in one pass rather than walking
+            // block by block (this is the tail of a long session, which is exactly what must not
+            // hold rendered lines).
+            for rest in &mut app.rendered[i + 1..] {
+                rest.evict_lines();
+            }
+            break;
+        }
+    }
+}
+
+/// Render the lines of any visible block that has none (it was evicted while off-screen). Heights are
+/// already correct for these, so this only ever runs for blocks the user just scrolled to.
+fn ensure_lines(app: &mut App, indices: &[usize], theme: &Theme) {
+    for &i in indices {
+        if app.rendered[i].lines.is_some() {
+            continue;
+        }
+        let Some(block) = app.transcript.get(i) else { continue };
+        // Same collapse rule as `refresh_cache`: the newest block of a running turn stays open.
+        let live = app.generating && i + 1 == app.transcript.len();
+        let lines = block_lines(
+            block,
+            theme,
+            !app.thinking_expanded && !live,
+            app.tools_expanded,
+        );
+        app.rendered[i].lines = Some(lines);
+    }
+}
+
+/// The blocks the scroll window shows, plus how many of the first one's rows sit above it. Blocks
+/// are counted with their separator row, which is what `scroll_offset` totals include; a block that
+/// straddles the top edge is included whole and shifted by `skip` when drawn.
+fn window(rendered: &[Rendered], offset: usize, height: usize) -> (Vec<usize>, usize) {
+    let mut out = Vec::new();
+    let mut skip = 0usize;
+    let mut row = 0usize;
+    for (i, entry) in rendered.iter().enumerate() {
+        let rows = entry.height + 1; // block plus its separator
+        if row >= offset + height {
+            break; // everything from here down is off-screen
+        }
+        if row + rows > offset {
+            if out.is_empty() {
+                skip = offset.saturating_sub(row);
+            }
+            out.push(i);
+        }
+        row += rows;
+    }
+    (out, skip)
 }
 
 /// Scroll offset for the transcript: pinned to the bottom unless scrolled up (and re-pinned
 /// once the user scrolls back down). Clamps `app.scroll` into range.
 fn scroll_offset(app: &mut App, visible_h: usize) -> usize {
-    let total: usize = app.block_heights.iter().sum::<usize>() + app.transcript.len();
+    let total: usize = app.rendered.iter().map(|r| r.height + 1).sum::<usize>();
     let max_off = total.saturating_sub(visible_h);
     if !app.at_bottom {
         app.scroll = app.scroll.min(max_off);
@@ -292,4 +391,237 @@ fn title_spans(app: &App, theme: &Theme, width: u16) -> Vec<Span<'static>> {
         spans.push(Span::styled(right, theme.base().fg(theme.warning)));
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::Block;
+    use crate::tui::ToolStatus;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    /// Draw `app` at 120x40 and return the buffer's rows as trimmed text.
+    fn draw_rows(app: &mut App) -> Vec<String> {
+        draw_at(app, 120, 40)
+    }
+
+    /// Draw `app` at an arbitrary size (a resize changes every block's wrapped height).
+    fn draw_at(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| crate::tui::render::render_view(f, app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..h)
+            .map(|y| super::super::testkit::row_text(&buf, y, w))
+            .collect()
+    }
+
+    /// A transcript whose every block is tall enough to wrap over several rows, so a scroll position
+    /// can land in the middle of one.
+    fn tall_transcript(blocks: usize) -> Vec<Block> {
+        (0..blocks)
+            .map(|i| {
+                Block::Assistant {
+                    text: format!("block {i}: {}", "word ".repeat(120)),
+                }
+            })
+            .collect()
+    }
+
+    /// One-line marker blocks: no wrapping, so screen rows map one-to-one onto transcript rows and
+    /// the window can be asserted exactly.
+    fn markers(n: usize) -> Vec<Block> {
+        (0..n)
+            .map(|i| Block::Assistant { text: format!("MARK{i:02}") })
+            .collect()
+    }
+
+    /// Index of the first row holding `needle`, if any.
+    fn find(rows: &[String], needle: &str) -> Option<usize> {
+        rows.iter().position(|r| r.contains(needle))
+    }
+
+    #[test]
+    fn a_scrolled_view_shows_the_rows_at_that_offset_and_not_the_top() {
+        let mut app = crate::tui::render::testkit::app_with(markers(40), false);
+        draw_rows(&mut app); // primes the cache (one row per block + one separator each)
+
+        // Block i occupies rows 2i and 2i+1, so offset 12 is exactly block 6's line.
+        app.at_bottom = false;
+        app.scroll = 12;
+        let rows = draw_rows(&mut app);
+        assert_eq!(find(&rows, "MARK06"), Some(find(&rows, "MARK").unwrap()));
+        for stale in ["MARK00", "MARK05"] {
+            assert!(
+                find(&rows, stale).is_none(),
+                "{stale} is scrolled off but still drawn: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_starting_mid_block_skips_exactly_the_rows_above_it() {
+        // Block 5 spans three rows; landing two of them down must show its *third* line, not restart
+        // the block at its first.
+        // Enough blocks that the transcript is taller than the viewport, or scrolling clamps to 0.
+        let mut blocks = markers(60);
+        blocks[5] = Block::Assistant {
+            text: "MARK05-FIRST\nMARK05-SECOND\nMARK05-THIRD".into(),
+        };
+        let mut app = crate::tui::render::testkit::app_with(blocks, false);
+        draw_rows(&mut app);
+
+        // Rows before block 5: five single-row blocks (2 rows each) plus this one's own start.
+        let start_of_5: usize = app.rendered[..5].iter().map(|r| r.height + 1).sum();
+        assert_eq!(app.rendered[5].height, 3, "the tall block must span three rows");
+        app.at_bottom = false;
+        app.scroll = start_of_5 + 2;
+
+        let rows = draw_rows(&mut app);
+        let first_mark = find(&rows, "MARK").expect("some marker is visible");
+        assert!(
+            rows[first_mark].contains("MARK05-THIRD"),
+            "expected the block's third line at the top of the window: {:?}",
+            &rows[first_mark..first_mark + 3]
+        );
+        for gone in ["MARK05-FIRST", "MARK05-SECOND", "MARK04"] {
+            assert!(find(&rows, gone).is_none(), "{gone} should be scrolled off");
+        }
+    }
+
+    #[test]
+    fn a_frame_that_changes_nothing_renders_no_blocks() {
+        let mut app = crate::tui::render::testkit::app_with(tall_transcript(20), false);
+        draw_rows(&mut app); // primes the cache
+        assert!(super::super::blocks::renders() > 0, "the first frame does render");
+
+        super::super::blocks::reset_renders();
+        draw_rows(&mut app);
+        assert_eq!(
+            super::super::blocks::renders(),
+            0,
+            "an unchanged transcript must be drawn from the cache"
+        );
+    }
+
+    #[test]
+    fn streaming_one_token_rerenders_only_the_block_that_grew() {
+        let mut app = crate::tui::render::testkit::app_with(tall_transcript(20), true);
+        draw_rows(&mut app);
+
+        // A token arrives: the last block grows, everything above it is untouched.
+        let last = app.transcript.len() - 1;
+        if let Block::Assistant { text } = &mut app.transcript[last] {
+            text.push_str(" more thinking");
+        }
+        super::super::blocks::reset_renders();
+        draw_rows(&mut app);
+        assert_eq!(
+            super::super::blocks::renders(),
+            1,
+            "exactly the streaming block may be re-rendered per frame"
+        );
+    }
+
+    #[test]
+    fn toggling_thinking_or_resizing_rebuilds_every_block() {
+        let mut app = crate::tui::render::testkit::app_with(tall_transcript(8), false);
+        draw_rows(&mut app);
+
+        // alt+t changes how every thinking block renders, so all of them must be rebuilt.
+        app.thinking_expanded = !app.thinking_expanded;
+        super::super::blocks::reset_renders();
+        draw_rows(&mut app);
+        assert_eq!(super::super::blocks::renders(), 8, "alt+t rebuilds the transcript");
+
+        // A narrower terminal changes every block's wrapped height, so all of them are rebuilt.
+        super::super::blocks::reset_renders();
+        draw_at(&mut app, 60, 40);
+        assert_eq!(super::super::blocks::renders(), 8, "a resize rebuilds the transcript");
+    }
+
+    #[test]
+    fn a_tool_row_updated_in_place_is_rerendered() {
+        // events.rs updates a finished tool block through `get_mut` rather than replacing it; the
+        // fingerprint covers its status, so that path is caught too.
+        let mut app = crate::tui::render::testkit::app_with(tall_transcript(4), false);
+        app.transcript.push(crate::tui::render::testkit::tool(
+            "bash",
+            "cargo test",
+            ToolStatus::Running,
+            None,
+        ));
+        draw_rows(&mut app);
+
+        let last = app.transcript.len() - 1;
+        if let Block::Tool { status, .. } = &mut app.transcript[last] {
+            *status = ToolStatus::Success;
+        }
+        super::super::blocks::reset_renders();
+        draw_rows(&mut app);
+        assert_eq!(
+            super::super::blocks::renders(),
+            1,
+            "only the row whose status changed is re-rendered"
+        );
+    }
+
+    #[test]
+    fn lines_far_off_screen_are_dropped_but_heights_kept() {
+        // The memory half of the cache: a long session keeps rendered lines only near the viewport.
+        let mut app = crate::tui::render::testkit::app_with(tall_transcript(400), false);
+        draw_rows(&mut app); // pinned to the bottom, so everything above is far away
+
+        let kept = app.rendered.iter().filter(|r| r.lines.is_some()).count();
+        let measured = app.rendered.iter().filter(|r| r.height > 0).count();
+        assert_eq!(measured, 400, "every block keeps its height for exact scrolling");
+        assert!(
+            kept < 120,
+            "only a viewport's worth of lines should be held, not all 400 blocks (kept {kept})"
+        );
+
+        // Scrolling back up re-renders what was dropped — and shows it.
+        app.at_bottom = false;
+        app.scroll = 0;
+        super::super::blocks::reset_renders();
+        let rows = draw_rows(&mut app);
+        assert!(
+            rows.iter().any(|r| r.contains("block 0:")),
+            "scrolling to the top must show the first block: {:?}",
+            &rows[..4]
+        );
+        assert!(super::super::blocks::renders() > 0, "the re-shown blocks were rendered");
+
+        // Scrolled to the top now: everything *below* the margin must have been dropped too (the tail
+        // of a long session is what would otherwise keep holding rendered lines forever).
+        let held = app.rendered.iter().filter(|r| r.lines.is_some()).count();
+        assert!(
+            held < 120,
+            "scrolling up left {} blocks' lines resident", held
+        );
+    }
+
+    #[test]
+    fn the_window_covers_exactly_the_visible_rows() {
+        let rendered: Vec<Rendered> = (0..10)
+            .map(|i| Rendered {
+                stamp: i as u64,
+                lines: Some(vec![Line::from(format!("line of b{i}"))]),
+                height: 2, // two rows each, plus the separator row = 3 per block
+            })
+            .collect();
+
+        // Rows 0..6 show blocks 0 and 1 (3 rows each) — nothing beyond.
+        let (idx, skip) = window(&rendered, 0, 6);
+        assert_eq!(idx, vec![0, 1]);
+        assert_eq!(skip, 0);
+
+        // Offset 4 lands one row into block 1: it is included, shifted by that one row.
+        let (idx, skip) = window(&rendered, 4, 6);
+        assert_eq!(idx, vec![1, 2, 3]);
+        assert_eq!(skip, 1);
+
+        // The very last rows include the final block and no phantom past it.
+        let (idx, _) = window(&rendered, 27, 6);
+        assert_eq!(idx.last(), Some(&9));
+    }
 }

@@ -40,7 +40,9 @@ pub(crate) fn spinner_glyph() -> &'static str {
 // Transcript blocks and views
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+// `PartialEq` exists for the transcript's render cache (`Rendered::source`): a frame reuses a
+// block's rendered lines until the block itself differs. Comparing is far cheaper than rendering.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     User(String),
     /// Model chain-of-thought (`reasoning_content`); rendered de-emphasized.
@@ -63,6 +65,84 @@ pub enum Block {
     Note(NoteKind, String),
     /// Dim per-turn stats line under a finished reply (`1.8k in · 220 out · 41 tok/s · 3.2s`).
     Footer(String),
+}
+
+/// One transcript block as the renderer last saw it: a fingerprint that says whether its cached
+/// rendering is still valid, how many rows it occupies, and — while it is near the viewport — the
+/// rendered lines themselves.
+///
+/// Deliberately small. The expensive part of a frame used to be re-rendering every block; caching
+/// them all would then trade CPU for memory that grows with the session (a copy of each block's text
+/// *and* its styled lines). So only the fingerprint and height are kept per block, and lines are held
+/// just for the blocks around what is on screen — see `render::main_view`'s eviction.
+#[derive(Debug, Clone)]
+pub struct Rendered {
+    /// Fingerprint of the block's content plus everything that changes its rendering (fold flags,
+    /// measuring width). Mismatch means `lines`/`height` are stale; see [`block_fingerprint`].
+    pub stamp: u64,
+    /// Visual rows this block occupies at the stamped width (scrolling and prompt jumps count these,
+    /// for every block — 8 bytes each is nothing next to duplicating their text).
+    pub height: usize,
+    /// Rendered lines, or `None` when evicted because the block is far off-screen. Heights stay valid
+    /// either way, so scrolling stays exact; a block scrolled back into view re-renders on demand.
+    pub lines: Option<Vec<ratatui::text::Line<'static>>>,
+}
+
+impl Rendered {
+    /// True when `stamp` still describes this entry (content and rendering flags unchanged).
+    pub fn fresh(&self, stamp: u64) -> bool {
+        self.stamp == stamp
+    }
+
+    /// Forget the rendered lines but keep the height — what eviction does to off-screen blocks.
+    pub fn evict_lines(&mut self) {
+        self.lines = None;
+    }
+}
+
+/// Fingerprint of a block and of everything that changes how it renders: its variant, every string it
+/// carries, its status/diff stats, the fold flags and the width lines were measured at. Hashed once
+/// when an entry is built and compared (16 bytes) on every frame after that, so verifying the whole
+/// transcript costs nothing measurable while a copy of each block's text does not have to be kept.
+pub fn block_fingerprint(
+    b: &Block,
+    collapsed_thinking: bool,
+    expanded_tools: bool,
+    width: u16,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // Variant tag first: two variants with identical fields must not collide.
+    std::mem::discriminant(b).hash(&mut h);
+    match b {
+        Block::User(t) | Block::Footer(t) => t.hash(&mut h),
+        Block::Thinking { text } | Block::Assistant { text } => text.hash(&mut h),
+        Block::Note(kind, msg) => {
+            (*kind as u8).hash(&mut h);
+            msg.hash(&mut h);
+        }
+        Block::Tool {
+            name,
+            args_preview,
+            summary,
+            status,
+            diff,
+            diff_stats,
+            output,
+        } => {
+            name.hash(&mut h);
+            args_preview.hash(&mut h);
+            summary.hash(&mut h);
+            (*status as u8).hash(&mut h);
+            diff.hash(&mut h);
+            diff_stats.hash(&mut h);
+            output.hash(&mut h);
+        }
+    }
+    collapsed_thinking.hash(&mut h);
+    expanded_tools.hash(&mut h);
+    width.hash(&mut h);
+    h.finish()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -216,8 +296,11 @@ pub struct App {
     /// True once a persistence failure has been surfaced (avoids note spam per turn).
     pub session_warned: bool,
     pub transcript: Vec<Block>,
-    /// Wrapped line count per block at `measure_width` (0 = stale).
-    pub block_heights: Vec<usize>,
+    /// Each block's rendered lines and wrapped height, parallel to `transcript` and reused across
+    /// frames until that block changes. Rendering a block means measuring how many rows it wraps to,
+    /// which costs more than drawing it — and during a stream only the newest block is changing, so
+    /// redoing all of them every frame is what made long sessions slow (see `render::bench`).
+    pub rendered: Vec<Rendered>,
     pub measure_width: u16,
     /// Input wrap width (cells) used by the last render — drives Up/Down visual-row moves; 0 = unknown.
     pub fold_width: usize,
@@ -336,7 +419,7 @@ impl App {
             // fresh-app defaults
             quota: None, quota_stale: false, quota_task: None, branch_cache: None,
             lsp_status: Vec::new(), lsp_activity: Vec::new(), lsp_missing: Vec::new(),
-            session_warned: false, transcript: Vec::new(), block_heights: Vec::new(),
+            session_warned: false, transcript: Vec::new(), rendered: Vec::new(),
             measure_width: 0, fold_width: 0, input: Editor::default(),
             suggester: suggest::Suggester::default(), model_ghost: suggest::ModelGhost::default(),
             suggest_due: None, suggest_task: None, last_ctrl_c: None,

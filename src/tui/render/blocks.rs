@@ -11,6 +11,29 @@ use crate::tui::{Block, ToolStatus};
 /// Output lines shown per tool when expanded (alt+e).
 pub(super) const EXPANDED_TOOL_LINES: usize = 40;
 
+// How many times a block has been rendered — test-only instrumentation. The transcript's render cache
+// exists to keep this number at one per frame while streaming (the newest block), so the tests that pin
+// that behaviour count renders instead of guessing from timings or pointer identity. Not compiled at all
+// in a release build. Thread-local rather than global: tests draw in parallel and would otherwise count
+// each other's frames.
+// Drawing is synchronous on the calling thread, so this is exactly "blocks this test rendered".
+#[cfg(test)]
+thread_local! {
+    static BLOCK_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Forget the count (call before the draws under test).
+#[cfg(test)]
+pub(super) fn reset_renders() {
+    BLOCK_RENDERS.with(|c| c.set(0));
+}
+
+/// Blocks rendered since the last [`reset_renders`].
+#[cfg(test)]
+pub(super) fn renders() -> usize {
+    BLOCK_RENDERS.with(|c| c.get())
+}
+
 /// `collapse_thinking`: render a thinking block as its one-line summary. `expand_tools`: show a
 /// tool's output (capped) under its row instead of the one-line summary.
 pub(super) fn block_lines(
@@ -19,6 +42,8 @@ pub(super) fn block_lines(
     collapse_thinking: bool,
     expand_tools: bool,
 ) -> Vec<Line<'static>> {
+    #[cfg(test)]
+    BLOCK_RENDERS.with(|c| c.set(c.get() + 1));
     match b {
         Block::User(t) => user_lines(t, theme),
         // Chain-of-thought: dimmed italic with a left rail (see format::render_thinking).

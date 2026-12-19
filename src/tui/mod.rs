@@ -33,8 +33,8 @@ mod wrap;
 
 // The surface `render/` and the binary use; everything else stays module-private.
 pub use app::{
-    App, Block, DiffState, HistSearchState, LoginState, ModelState, MsgKind, PromptEditState,
-    SessionState, SettingsState, ToolStatus, View, WaitingLogin,
+    App, Block, block_fingerprint, DiffState, HistSearchState, LoginState, ModelState, MsgKind, PromptEditState,
+    Rendered, SessionState, SettingsState, ToolStatus, View, WaitingLogin,
 };
 pub use editor::Editor;
 pub use run::run_app;

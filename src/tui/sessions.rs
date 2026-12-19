@@ -202,7 +202,7 @@ fn resume_session(app: &mut App, info: session::SessionInfo) {
 /// compaction — a resumed conversation may already be over the threshold.
 fn swap_in_session(app: &mut App, s: session::Session, msgs: Vec<Value>) {
     app.transcript.clear();
-    app.block_heights.clear();
+    app.rendered.clear();
     app.history = msgs.clone();
     app.context_tokens = crate::agent::estimate_history_tokens(&msgs);
     app.compact_pending = false;
@@ -227,7 +227,7 @@ fn start_new_session(app: &mut App) {
         old.release_lock();
     }
     app.transcript.clear();
-    app.block_heights.clear();
+    app.rendered.clear();
     app.history.clear();
     app.context_tokens = 0;
     app.compact_pending = false;

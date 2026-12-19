@@ -1,5 +1,5 @@
 //! Rendering for all views. All layout math is done here; state mutation happens only in
-//! the event loop, except for transcript height caching (`App::block_heights`).
+//! the event loop, except for the transcript's render cache (`App::rendered`).
 //!
 //! One module per screen area: `main_view` (transcript + sidebar body + bars), `sidebar`,
 //! `blocks`, `input_box`, `gauges`/`status` (pure meter and status-bar math), the picker
@@ -14,6 +14,8 @@ use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use crate::tui::{App, View};
 
+#[cfg(test)]
+mod bench;
 mod blocks;
 mod gauges;
 mod help;
@@ -34,7 +36,14 @@ use pickers::{draw_history_search, draw_login, draw_models, draw_sessions};
 use settings::draw_settings;
 
 pub fn draw(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
-    term.draw(|f| match &app.view {
+    term.draw(|f| render_view(f, app))?;
+    Ok(())
+}
+
+/// One frame for whatever view is showing. Split out from [`draw`] so tests can drive the same code
+/// through any backend (`TestBackend` in `bench.rs`) instead of a real terminal.
+pub(super) fn render_view(f: &mut ratatui::Frame, app: &mut App) {
+    match &app.view {
         View::Main => draw_main(f, app),
         View::Settings(st) => draw_settings(f, app, st),
         View::PromptEditor(st) => draw_prompt_editor(f, app, st),
@@ -44,8 +53,7 @@ pub fn draw(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         View::Login(st) => draw_login(f, app, st),
         View::HistorySearch(st) => draw_history_search(f, app, st),
         View::Help => draw_help(f, app),
-    })?;
-    Ok(())
+    }
 }
 
 /// Measure how many visual lines `lines` occupy when word-wrapped to `width`.

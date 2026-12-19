@@ -394,7 +394,8 @@ fn jump_prompt(app: &mut App, forward: bool) {
         .iter()
         .map(|b| matches!(b, Block::User(_)))
         .collect();
-    match scroll::prompt_jump(&app.block_heights, &is_user, app.view_top, forward) {
+    let heights: Vec<usize> = app.rendered.iter().map(|r| r.height).collect();
+    match scroll::prompt_jump(&heights, &is_user, app.view_top, forward) {
         Some(row) => scroll_to(app, Some(row)),
         None if forward => scroll_to(app, None),
         None => {}

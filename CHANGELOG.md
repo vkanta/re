@@ -55,6 +55,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Rendering a frame no longer costs more the longer the session gets**: each transcript block's
+  lines and wrapped height are cached until that block changes (previously *every* block was
+  re-measured on every frame while a turn streamed), and only the blocks intersecting the scroll
+  window are assembled instead of materialising the whole transcript. Measured with the new bench
+  (`cargo test --release bench:: -- --nocapture`): an 800-block session during a stream went from
+  10.6 ms/frame to 0.12 ms/frame, and the figure is now flat in session length rather than growing
+  with it — at 50 blocks it was already 4x the cost of an idle frame, which is what made long
+  sessions feel sluggish while tokens streamed. The cache itself is bounded too: each block keeps a
+  fingerprint and its height, but rendered lines are held only for the blocks around the viewport (and
+  re-rendered when scrolled back to), so a long session no longer pays for a second copy of its own text.
 - **Default system prompt now states an explicit tool priority**: use `search`/`read` to
   inspect and `write`/`edit` to change files already in the workspace; reach for `bash`
   only for what those cannot do (builds, tests, git, package managers). `write`/`edit`
