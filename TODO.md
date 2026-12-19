@@ -228,3 +228,15 @@ is interrupted.
 - [ ] `measure_lines` caps a single block at 512 wrapped rows (`src/tui/render/mod.rs`), so one very
       long assistant message measures short and scroll offsets drift slightly for it. Pre-existing;
       would need a height formula instead of a render-to-measure.
+
+---
+
+# TODO — from the improvement review (2026-12-19)
+
+- [x] CI: `.github/workflows/ci.yml` runs `cargo test --all-targets`, `cargo clippy -D warnings` and
+      a release build on push/PR; a non-blocking `live` job runs the `#[ignore]`d network/LSP tests.
+      The four pre-existing clippy warnings in `tui/complete.rs` were fixed so `-D warnings` is real.
+- [ ] Enforce MSRV (`rust-version = 1.85`) in CI once measured: the refreshed lockfile's dependencies
+      may now require a newer compiler, which would make an unverified floor job fail for non-defects.
+- [ ] `cargo fmt`: the repo is not rustfmt-clean, so CI cannot gate on it yet. A one-off
+      `cargo fmt` + review commit would unlock that check (and end the "don't run fmt" habit).

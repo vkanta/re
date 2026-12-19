@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# One run per branch: a fast-following push cancels the superseded one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test & lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # MSRV (rust-version = 1.85) is *not* enforced here yet: the lockfile tracks current releases,
+      # whose own MSRVs may now be higher, and an unverified floor turns this job red for reasons that
+      # are not code defects. Add a `cargo +1.85 check` job once that is measured (see TODO.md).
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The suite is fast (~10 s) and needs no server or language server: everything that does is
+      # #[ignore]d and runs in the `live` job below.
+      - name: Tests
+        run: cargo test --all-targets
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build release (catches opt-in-only breakage, e.g. cfg(test) code)
+        run: cargo build --release --locked
+
+  # The three #[ignore]d tests reach the network and a real language server. Scheduled and
+  # manual only, and never blocking: a flaky upstream or a missing binary is not a code defect.
+  live:
+    name: ignored live tests (network / LSP)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install a language server for the LSP live test
+        run: |
+          rustup component add rust-analyzer-preview || true
+          cargo install --locked rust-analyzer 2>/dev/null || echo "rust-analyzer unavailable; that test will skip"
+
+      - name: Ignored tests
+        run: cargo test --all-targets -- --ignored --nocapture
