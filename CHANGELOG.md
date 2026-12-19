@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-19
+
 ### Added
 
 - **Language-server queries as tools**: `lsp_definition`, `lsp_references`, `lsp_hover` and
@@ -182,7 +184,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 First tagged release. See the git history for the full development log leading
 up to this point.
 
-[Unreleased]: https://github.com/vkanta/re/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/vkanta/re/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/vkanta/re/releases/tag/v0.8.0
 [0.7.0]: https://github.com/vkanta/re/releases/tag/v0.7.0
 [0.6.0]: https://github.com/vkanta/re/releases/tag/v0.6.0
 [0.5.0]: https://github.com/vkanta/re/releases/tag/v0.5.0

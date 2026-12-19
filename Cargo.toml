@@ -1,6 +1,6 @@
 [package]
 name = "re"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 authors = ["Vasileios Kantartzis <vkanta@yahoo.com>"]
 license = "Apache-2.0"
