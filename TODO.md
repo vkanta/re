@@ -272,9 +272,26 @@ The last file over the 800-line rule (1013 non-test lines). Now:
       first_line, compaction_split, COMPACT_KEEP_TAIL, estimate_history_tokens}` all still resolve, so no
       caller outside the module changed.
 
-## Still open from this refactor
+## Function-length work finished in the same pass (2026-12-19)
 
-- [ ] `run_turn` is 199 lines (limit 60) — the largest single function left in the crate along with
-      `mcp::connect` (169), `diff::unified_diff` (137) and `openai::{parse_chunk, chat_stream}`. Splitting
-      it means pulling the per-step body (build request → stream → commit or roll back) into its own
-      function with an explicit state struct; worth doing before the next change to the loop.
+Measured with an indentation-aware scan over every non-test file (the old `plan.md` numbers were stale —
+`next_event` is 55 since the `absorb` split, and several listed functions no longer exist):
+
+| function | before | after | how |
+| --- | --- | --- | --- |
+| `agent::run_turn` | 199 | ~20 | `TurnState` (history + rollback point + samples + budget) plus `step`, `open_call`, `on_connect_failure`, `commit` |
+| `mcp::connect` | 169 | 34 | `spawn_child`, `drain_stderr`, `spawn_writer/reader/status_watcher`, `handshake`, `cache_tools`, `parse_tool` |
+| `diff::unified_diff` | 137 | 17 | `diff_ops`, `kept_flags`, `events`, `hunks`, `push_hunk`, `hunk_positions` |
+| `openai::parse_chunk` | 91 | 8 | `usage_events`, `choice_events`, `tool_call_deltas` |
+| `openai::chat_stream` | 85 | 40 | `request_body` (field choices in one place) |
+| `tui::replay::replay_history` | 97 | 12 | `push_user`, `push_assistant`, `fill_tool_result`, `mark_interrupted` |
+
+- [x] clippy is clean under `-D warnings` across all targets; 415 unit + 17 integration tests unchanged.
+
+## Still over the limit (small ones, 61–69 lines)
+
+- [ ] `tui::render::input_box::draw_completion` (69), `tools::lsp_tools::run_lsp_query` (68),
+      `mcp::FrameDecoder::push` (67), `tools::fsops::do_search` (65), `tui::run::discover_models` (62),
+      `tui::mention::expand` (61), `tools::edit_anchor::plan` (61). Each is one cohesive operation whose
+      branches are hard to separate without inventing a seam; left rather than split for its own sake.
+      (`src/lsp.rs:345` also reports 69 but is a test helper.)

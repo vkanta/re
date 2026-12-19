@@ -498,50 +498,19 @@ impl LlmClient {
         params: &SamplingParams,
         effort: Option<ReasoningEffort>,
     ) -> Result<EventSource> {
-        let mut body = serde_json::json!({
-            "model": model,
-            "messages": messages,
-            "stream": true,
-            // Standard OpenAI field: ask for a final usage chunk with exact token counts.
-            // LM Studio/llmster and llama.cpp support it; servers that don't ignore unknown
-            // fields. Without it many servers omit `usage` entirely in streaming mode.
-            "stream_options": { "include_usage": true },
-            "temperature": params.temperature,
-            "top_p": params.top_p,
-        });
-        if let Some(mt) = params.max_tokens {
-            // Omitted entirely when unset: the server's own default applies.
-            body["max_tokens"] = serde_json::json!(mt);
-        }
         let (base, path, token, minimal) = self.route_for(model);
+        let body = request_body(model, messages, tools, params, effort, minimal);
 
-        if let Some(k) = params.top_k {
-            // Copilot's OpenAI-compatible surface rejects non-standard fields.
-            if !minimal {
-                body["top_k"] = serde_json::json!(k);
-            }
-        }
-        // Qwen4 thinking control: top-level field, validated server-side (llmster 400s on an
-        // unknown value listing the supported set). chat_template_kwargs variants are ignored.
-        if let Some(e) = effort {
-            if !minimal {
-                body["reasoning_effort"] = serde_json::json!(e.as_str());
-            }
-        }
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools.to_vec());
-        }
+        // Identity headers: Copilot's when the request is routed there, this client's own otherwise.
+        let headers: Vec<(String, String)> = if minimal {
+            crate::copilot::identity_headers("copilot-chat")
+        } else {
+            self.extra_headers.clone()
+        };
 
         let mut req = self.http.post(format!("{}{}", base, path));
-        if minimal {
-            // Copilot identity headers on routed requests.
-            for (k, v) in crate::copilot::identity_headers("copilot-chat") {
-                req = req.header(k.as_str(), v.as_str());
-            }
-        } else {
-            for (k, v) in &self.extra_headers {
-                req = req.header(k.as_str(), v.as_str());
-            }
+        for (k, v) in &headers {
+            req = req.header(k.as_str(), v.as_str());
         }
         if let Some(t) = token {
             req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {t}"));
@@ -577,6 +546,44 @@ impl LlmClient {
     }
 }
 
+/// The JSON body of a chat request. Field choices that matter: `stream_options.include_usage` asks for
+/// exact token counts (many servers otherwise omit `usage` entirely while streaming), and `max_tokens` is
+/// omitted rather than defaulted when unset so the server's own limit applies.
+fn request_body(
+    model: &str,
+    messages: &[Value],
+    tools: &[Value],
+    params: &SamplingParams,
+    effort: Option<ReasoningEffort>,
+    minimal: bool,
+) -> Value {
+    let mut body = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+        "temperature": params.temperature,
+        "top_p": params.top_p,
+    });
+    if let Some(mt) = params.max_tokens {
+        body["max_tokens"] = serde_json::json!(mt);
+    }
+    // Non-standard fields: Copilot's OpenAI-compatible surface rejects them.
+    if !minimal {
+        if let Some(k) = params.top_k {
+            body["top_k"] = serde_json::json!(k);
+        }
+        // Qwen4 thinking control (llmster 400s on a value outside its supported set).
+        if let Some(e) = effort {
+            body["reasoning_effort"] = serde_json::json!(e.as_str());
+        }
+    }
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(tools.to_vec());
+    }
+    body
+}
+
 /// True when this SSE line is the terminal `data: [DONE]` marker.
 fn sse_line_is_done(line: &str) -> bool {
     line.strip_prefix("data:")
@@ -597,96 +604,82 @@ fn sse_data_payload(line: &str) -> Result<Option<String>> {
 }
 
 /// Parse one data payload (a JSON chunk) into zero or more events. Pure and testable.
+/// Parse one SSE data payload (a JSON chunk) into zero or more events. Pure and testable: a chunk may
+/// carry usage, several choices' deltas, tool-call fragments, or nothing at all.
 fn parse_chunk(data: &str) -> Result<Vec<ChunkEvent>> {
     let v: Value = serde_json::from_str(data).with_context(|| format!("bad SSE json: {data}"))?;
-    let mut out = Vec::new();
+    let mut out = usage_events(&v);
+    for choice in v.get("choices").and_then(Value::as_array).into_iter().flatten() {
+        out.extend(choice_events(choice));
+    }
+    Ok(out)
+}
 
-    if let Some(usage) = v.get("usage") {
-        let p = usage
-            .get("prompt_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let c = usage
-            .get("completion_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if p + c > 0 {
-            // Prompt-cache hits, when the server reports them (OpenAI/Copilot: nested
-            // `prompt_tokens_details.cached_tokens`; some servers: top-level `cached_tokens`).
-            let cached = usage
-                .pointer("/prompt_tokens_details/cached_tokens")
-                .or_else(|| usage.get("cached_tokens"))
-                .and_then(Value::as_u64);
-            if let Some(n) = cached {
-                tracing::info!(
-                    prompt = p,
-                    cached = n,
-                    "prompt cache: {n}/{p} prompt tokens cached"
-                );
-            }
-            out.push(ChunkEvent::Done {
-                finish_reason: None,
-                usage: Some((p, c)),
-            });
+/// The chunk's `usage` block, if it reports any counts: a `Done` event carrying them (and, when the server
+/// says so, a log line about prompt-cache hits — OpenAI/Copilot nest them under
+/// `prompt_tokens_details.cached_tokens`, some servers put `cached_tokens` at the top level).
+fn usage_events(v: &Value) -> Vec<ChunkEvent> {
+    let Some(usage) = v.get("usage") else {
+        return Vec::new();
+    };
+    let p = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let c = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0);
+    if p + c == 0 {
+        return Vec::new(); // an empty block is not a report
+    }
+    let cached = usage
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .or_else(|| usage.get("cached_tokens"))
+        .and_then(Value::as_u64);
+    if let Some(n) = cached {
+        tracing::info!(prompt = p, cached = n, "prompt cache: {n}/{p} prompt tokens cached");
+    }
+    vec![ChunkEvent::Done { finish_reason: None, usage: Some((p, c)) }]
+}
+
+/// One choice's delta as events: the finish reason (if any), then answer/thinking text and tool-call
+/// fragments in arrival order. Reasoning arrives under a provider-specific field name — DeepSeek uses
+/// `reasoning_content`, some servers `thinking`, Copilot's kimi-k3 `reasoning_text`.
+fn choice_events(choice: &Value) -> Vec<ChunkEvent> {
+    let mut out = Vec::new();
+    if let Some(fr) = choice.pointer("/finish_reason").and_then(Value::as_str) {
+        out.push(ChunkEvent::Done { finish_reason: Some(fr.to_string()), usage: None });
+    }
+    let Some(delta) = choice.get("delta") else {
+        return out;
+    };
+    if let Some(t) = delta.get("content").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+        out.push(ChunkEvent::Token(t.to_string()));
+    }
+    for field in ["reasoning_content", "thinking", "reasoning_text"] {
+        if let Some(t) = delta.get(field).and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            out.push(ChunkEvent::Reasoning(t.to_string()));
+            break;
         }
     }
+    out.extend(tool_call_deltas(delta));
+    out
+}
 
-    for choice in v
-        .get("choices")
+/// Tool-call fragments in one delta. `index` places each fragment (servers merge by it, and a sparse index
+/// means earlier indices were skipped); id/name/arguments arrive across several chunks.
+fn tool_call_deltas(delta: &Value) -> Vec<ChunkEvent> {
+    delta
+        .get("tool_calls")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-    {
-        if let Some(fr) = choice.pointer("/finish_reason").and_then(Value::as_str) {
-            out.push(ChunkEvent::Done {
-                finish_reason: Some(fr.to_string()),
-                usage: None,
-            });
-        }
-        if let Some(delta) = choice.get("delta") {
-            if let Some(t) = delta.get("content").and_then(Value::as_str) {
-                if !t.is_empty() {
-                    out.push(ChunkEvent::Token(t.to_string()));
-                }
-            }
-            // Reasoning models stream the chain of thought separately. DeepSeek
-            // uses `reasoning_content`; some OpenAI-compatible servers use `thinking`;
-            // Copilot's kimi-k3 uses `reasoning_text`.
-            let reasoning = delta
-                .get("reasoning_content")
-                .or_else(|| delta.get("thinking"))
-                .or_else(|| delta.get("reasoning_text"))
+        .map(|tc| ChunkEvent::ToolCallDelta {
+            index: tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
+            id: tc.get("id").and_then(Value::as_str).map(str::to_string),
+            name: tc.pointer("/function/name").and_then(Value::as_str).map(str::to_string),
+            arguments: tc
+                .pointer("/function/arguments")
                 .and_then(Value::as_str)
-                .filter(|t| !t.is_empty());
-            if let Some(t) = reasoning {
-                out.push(ChunkEvent::Reasoning(t.to_string()));
-            }
-            for tc in delta
-                .get("tool_calls")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let index = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let id = tc.get("id").and_then(Value::as_str).map(str::to_string);
-                let name = tc
-                    .pointer("/function/name")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let args = tc
-                    .pointer("/function/arguments")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                out.push(ChunkEvent::ToolCallDelta {
-                    index,
-                    id,
-                    name,
-                    arguments: args.to_string(),
-                });
-            }
-        }
-    }
-    Ok(out)
+                .unwrap_or_default()
+                .to_string(),
+        })
+        .collect()
 }
 
 fn snippet(s: &str) -> String {

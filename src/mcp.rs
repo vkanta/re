@@ -144,7 +144,45 @@ impl McpServer {
 }
 
 /// Connect, handshake and list tools. Returns a ready client; `tools()` is populated.
+/// Start one MCP server and complete its handshake: spawn → writer/reader/status tasks →
+/// `initialize` (with the framing fallback) → `notifications/initialized` → `tools/list`.
 pub async fn connect(cfg: &crate::config::McpServer) -> Result<Arc<McpServer>> {
+    let mut child = spawn_child(cfg)?;
+    let stdin = child.stdin.take().context("stdin of mcp child")?;
+    let stdout = child.stdout.take().context("stdout of mcp child")?;
+    if let Some(stderr) = child.stderr.take() {
+        drain_stderr(stderr, cfg.name.clone());
+    }
+
+    let inner = Arc::new(Inner {
+        pending: Mutex::new(HashMap::new()),
+        next_id: AtomicU64::new(0),
+        alive: AtomicBool::new(true),
+    });
+    let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    // Shared framing flag: outgoing starts as NDJSON; the reader flips it off if the server answers
+    // with Content-Length frames instead. Requests are encoded per that flag when they are sent.
+    let ndjson_flag = Arc::new(AtomicBool::new(true));
+
+    spawn_writer(stdin, rx, inner.clone());
+    spawn_reader(stdout, inner.clone(), cfg.name.clone(), ndjson_flag.clone());
+    spawn_status_watcher(child, inner.clone());
+
+    let server = Arc::new(McpServer {
+        name: cfg.name.clone(),
+        inner,
+        tx,
+        tools: OnceCell::new(),
+        ndjson: ndjson_flag.clone(),
+    });
+
+    handshake(&server, &cfg.name).await?;
+    cache_tools(&server).await;
+    Ok(server)
+}
+
+/// Spawn the server process with piped stdio and whatever environment/cwd the config asks for.
+fn spawn_child(cfg: &crate::config::McpServer) -> Result<tokio::process::Child> {
     let mut cmd = Command::new(&cfg.command);
     cmd.args(&cfg.args)
         .stdin(std::process::Stdio::piped())
@@ -156,163 +194,141 @@ pub async fn connect(cfg: &crate::config::McpServer) -> Result<Arc<McpServer>> {
     if !cfg.cwd.is_empty() {
         cmd.current_dir(&cfg.cwd);
     }
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("spawning mcp server `{}`", cfg.command))?;
-    // cloned for the spawned tasks (they need 'static, `cfg` is a borrowed param)
-    let server_name = cfg.name.clone();
+    cmd.spawn()
+        .with_context(|| format!("spawning mcp server `{}`", cfg.command))
+}
 
-    let stdin = child.stdin.take().context("stdin of mcp child")?;
-    let stdout = child.stdout.take().context("stdout of mcp child")?;
-    if let Some(stderr) = child.stderr.take() {
-        // drain stderr to logs so a chatty server cannot block on a full pipe
-        let name = server_name.clone();
-        tokio::spawn(async move {
-            use tokio::io::AsyncBufReadExt;
-            let mut lines = tokio::io::BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(server = %name, "[mcp stderr] {line}");
-            }
-        });
-    }
-
-    let inner = Arc::new(Inner {
-        pending: Mutex::new(HashMap::new()),
-        next_id: AtomicU64::new(0),
-        alive: AtomicBool::new(true),
+/// Log a server's stderr line by line: a chatty one must not be able to block on a full pipe.
+fn drain_stderr(stderr: tokio::process::ChildStderr, name: String) {
+    tokio::spawn(async move {
+        use tokio::io::AsyncBufReadExt;
+        let mut lines = tokio::io::BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            tracing::debug!(server = %name, "[mcp stderr] {line}");
+        }
     });
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    // shared framing flag: starts as NDJSON; the reader flips it off if the server
-    // answers with Content-Length frames instead.
-    let ndjson_flag = Arc::new(AtomicBool::new(true));
+}
 
-    // writer task
-    {
-        let inner = inner.clone();
-        tokio::spawn(async move {
-            use tokio::io::AsyncWriteExt;
-            let mut stdin = stdin;
-            while let Some(bytes) = rx.recv().await {
-                if stdin.write_all(&bytes).await.is_err() || stdin.flush().await.is_err() {
-                    break;
-                }
+/// Forward queued requests to the server's stdin; a failed write means it is gone.
+fn spawn_writer(stdin: tokio::process::ChildStdin, mut rx: mpsc::UnboundedReceiver<Vec<u8>>, inner: Arc<Inner>) {
+    tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let mut stdin = stdin;
+        while let Some(bytes) = rx.recv().await {
+            // Already encoded by the sender, which knows the framing in use.
+            if stdin.write_all(&bytes).await.is_err() || stdin.flush().await.is_err() {
+                break;
             }
-            inner.alive.store(false, Ordering::Relaxed);
-        });
-    }
+        }
+        inner.alive.store(false, Ordering::Relaxed);
+    });
+}
 
-    // reader task
-    {
-        let inner = inner.clone();
-        let name = server_name.clone();
-        let ndjson_flag = ndjson_flag.clone();
-        tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut stdout = stdout; // ChildStdout: AsyncRead + Unpin
-            let mut dec = FrameDecoder::new();
-            let mut buf = vec![0u8; 65536];
-            loop {
-                match stdout.read(&mut buf).await {
-                    Ok(0) => break, // EOF → server exited
-                    Ok(n) => {
-                        if let Ok(frames) = dec.push(&buf[..n]) {
-                            // a Content-Length-framed answer means the server is legacy:
-                            // switch outgoing messages to framed encoding too.
-                            if !dec.is_ndjson() && dec.mode_is_set() {
-                                ndjson_flag.store(false, Ordering::Relaxed);
-                            }
-                            for msg in frames {
-                                dispatch(inner.clone(), msg).await;
-                            }
-                        } else {
-                            tracing::warn!(server = %name, "[mcp] malformed frame; closing stream");
-                            break;
+/// Read frames off the server's stdout and dispatch each one. A malformed frame closes the stream:
+/// after that there is no way to tell where the next message begins.
+fn spawn_reader(
+    stdout: tokio::process::ChildStdout,
+    inner: Arc<Inner>,
+    name: String,
+    ndjson_flag: Arc<AtomicBool>,
+) {
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut stdout = stdout; // ChildStdout: AsyncRead + Unpin
+        let mut dec = FrameDecoder::new();
+        let mut buf = vec![0u8; 65536];
+        loop {
+            match stdout.read(&mut buf).await {
+                Ok(0) => break, // EOF → server exited
+                Ok(n) => {
+                    if let Ok(frames) = dec.push(&buf[..n]) {
+                        // a Content-Length-framed answer means the server is legacy: switch outgoing
+                        // messages to framed encoding too.
+                        if !dec.is_ndjson() && dec.mode_is_set() {
+                            ndjson_flag.store(false, Ordering::Relaxed);
                         }
+                        for msg in frames {
+                            dispatch(inner.clone(), msg).await;
+                        }
+                    } else {
+                        tracing::warn!(server = %name, "[mcp] malformed frame; closing stream");
+                        break;
                     }
-                    Err(_) => break,
                 }
+                Err(_) => break,
             }
-            inner.alive.store(false, Ordering::Relaxed);
-        });
-    }
-
-    // status task: mark down when the child exits
-    {
-        let inner = inner.clone();
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-            inner.alive.store(false, Ordering::Relaxed);
-        });
-    }
-
-    let server = Arc::new(McpServer {
-        name: cfg.name.clone(),
-        inner,
-        tx,
-        tools: OnceCell::new(),
-        ndjson: ndjson_flag.clone(),
+        }
+        inner.alive.store(false, Ordering::Relaxed);
     });
+}
 
-    // handshake: initialize → notifications/initialized → tools/list.
-    // Outgoing starts as NDJSON (current spec). Legacy servers that only speak
-    // Content-Length framing never answer it, so on a probe timeout we flip to
-    // framed encoding and retry once with the full init timeout.
-    let init_params = json!({
+/// Mark the server down as soon as its process exits (the reader may already have seen EOF).
+fn spawn_status_watcher(mut child: tokio::process::Child, inner: Arc<Inner>) {
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+        inner.alive.store(false, Ordering::Relaxed);
+    });
+}
+
+/// `initialize` → `notifications/initialized`. Outgoing starts as NDJSON (current spec); legacy servers
+/// that only speak Content-Length framing never answer it, so a probe timeout flips the encoding and
+/// retries once with the full init timeout.
+async fn handshake(server: &Arc<McpServer>, name: &str) -> Result<()> {
+    let params = json!({
         "protocolVersion": PROTOCOL_VERSION,
         "capabilities": {},
         "clientInfo": { "name": "re", "version": env!("CARGO_PKG_VERSION") },
     });
-    let init_result = match server
-        .request("initialize", init_params.clone(), INIT_PROBE_TIMEOUT)
-        .await
-    {
+    let result = match server.request("initialize", params.clone(), INIT_PROBE_TIMEOUT).await {
         Ok(v) => Ok(v),
         Err(e) => {
-            tracing::debug!(server = %cfg.name, "ndjson initialize unanswered ({e:#}); retrying with Content-Length framing");
-            ndjson_flag.store(false, Ordering::Relaxed);
-            server
-                .request("initialize", init_params, INIT_TIMEOUT)
-                .await
+            tracing::debug!(server = %name, "ndjson initialize unanswered ({e:#}); retrying with Content-Length framing");
+            server.ndjson.store(false, Ordering::Relaxed);
+            server.request("initialize", params, INIT_TIMEOUT).await
         }
     };
-    match init_result {
-        Ok(_) => {}
-        Err(e) => bail!("mcp initialize failed for `{}`: {e:#}", cfg.name),
-    }
+    result.map_err(|e| anyhow::anyhow!("mcp initialize failed for `{name}`: {e:#}"))?;
     // notification (no response expected)
     let _ = server
         .tx
         .send(server.encode(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })));
+    Ok(())
+}
 
-    if let Ok(res) = server.request("tools/list", json!({}), INIT_TIMEOUT).await {
-        let tools: Vec<McpTool> = res
-            .get("tools")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|t| {
-                Some(McpTool {
-                    name: t.get("name").and_then(Value::as_str)?.to_string(),
-                    description: t
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    input_schema: t
-                        .get("inputSchema")
-                        .cloned()
-                        .filter(|s| s.is_object())
-                        .unwrap_or_else(|| json!({"type":"object"})),
-                })
-            })
-            .collect();
-        let _ = server.tools.set(tools.clone());
-        tracing::info!(server = %cfg.name, tools = tools.len(), "mcp connected");
-    } else {
-        tracing::warn!(server = %cfg.name, "tools/list failed; no mcp tools registered");
-    }
+/// Ask for the tool list and cache it; a failure here is not fatal — the server still works, there are
+/// just no tools to offer the model (logged so the empty picker has an explanation).
+async fn cache_tools(server: &Arc<McpServer>) {
+    let Ok(res) = server.request("tools/list", json!({}), INIT_TIMEOUT).await else {
+        tracing::warn!(server = %server.name, "tools/list failed; no mcp tools registered");
+        return;
+    };
+    let tools: Vec<McpTool> = res
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(parse_tool)
+        .collect();
+    let n = tools.len();
+    let _ = server.tools.set(tools);
+    tracing::info!(server = %server.name, tools = n, "mcp connected");
+}
 
-    Ok(server)
+/// One `tools/list` entry as a [`McpTool`]; an entry with no name is skipped rather than guessed at.
+fn parse_tool(t: &Value) -> Option<McpTool> {
+    Some(McpTool {
+        name: t.get("name").and_then(Value::as_str)?.to_string(),
+        description: t
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        input_schema: t
+            .get("inputSchema")
+            .cloned()
+            .filter(|s| s.is_object())
+            .unwrap_or_else(|| json!({"type":"object"})),
+    })
 }
 
 fn first_line(s: &str) -> String {

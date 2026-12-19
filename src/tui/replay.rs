@@ -7,102 +7,89 @@ use super::{Block, ToolStatus, mention};
 /// Rebuild transcript blocks from persisted history (used on resume). Display state is
 /// derived, never stored: tool status comes from the `error:` prefix convention that
 /// tools use for failed outcomes.
+/// Rebuild transcript blocks from persisted history (used on resume). Display state is derived, never
+/// stored: tool status comes from the `error:` prefix convention tools use for failed outcomes.
 pub fn replay_history(history: &[Value]) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     // Tool calls awaiting their result, in protocol order (block index, call id).
     let mut pending: Vec<(usize, String)> = Vec::new();
     for m in history {
         match m.get("role").and_then(Value::as_str) {
-            Some("user") => {
-                if let Some(s) = m.get("content").and_then(Value::as_str) {
-                    let (shown, paths) = mention::split(s);
-                    out.push(Block::User(shown.to_string()));
-                    if !paths.is_empty() {
-                        out.push(Block::Footer(format!("attached {}", paths.join(" · "))));
-                    }
-                }
-            }
-            Some("assistant") => {
-                if let Some(r) = m.get("reasoning_content").and_then(Value::as_str) {
-                    if !r.is_empty() {
-                        out.push(Block::Thinking {
-                            text: r.to_string(),
-                        });
-                    }
-                }
-                match m.get("content") {
-                    // null content = pure tool-call message; nothing to show for it.
-                    Some(Value::String(s)) if !s.is_empty() => {
-                        out.push(Block::Assistant { text: s.clone() })
-                    }
-                    _ => {}
-                }
-                if let Some(calls) = m.get("tool_calls").and_then(Value::as_array) {
-                    for c in calls {
-                        let name = c
-                            .pointer("/function/name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("?");
-                        let args = c
-                            .pointer("/function/arguments")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        out.push(Block::Tool {
-                            name: name.to_string(),
-                            args_preview: args.chars().take(140).collect(),
-                            summary: String::new(),
-                            status: ToolStatus::Running,
-                            diff: None,
-                            diff_stats: None,
-                            output: String::new(),
-                        });
-                        pending.push((
-                            out.len() - 1,
-                            c.get("id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string(),
-                        ));
-                    }
-                }
-            }
-            Some("tool") => {
-                let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
-                if let Some(pos) = pending.iter().position(|(_, pid)| pid == id) {
-                    let (bi, _) = pending.remove(pos);
-                    let content = m.get("content").and_then(Value::as_str).unwrap_or("");
-                    if let Some(Block::Tool {
-                        status,
-                        summary,
-                        output,
-                        ..
-                    }) = out.get_mut(bi)
-                    {
-                        *output = crate::agent::cap_output(content);
-                        *status = if content.starts_with("error:") {
-                            ToolStatus::Failed
-                        } else {
-                            ToolStatus::Success
-                        };
-                        *summary = crate::agent::first_line(content);
-                    }
-                }
-            }
+            Some("user") => push_user(m, &mut out),
+            Some("assistant") => push_assistant(m, &mut out, &mut pending),
+            Some("tool") => fill_tool_result(m, out.as_mut_slice(), &mut pending),
             _ => {}
         }
     }
-    // Defensive: a consistent history never leaves calls without results, but mark them
-    // interrupted rather than "running" forever if one does.
+    mark_interrupted(out.as_mut_slice(), pending);
+    out
+}
+
+/// A user message: the prompt as shown (with `@file` mentions stripped) plus a footer listing what was
+/// attached, when anything was.
+fn push_user(m: &Value, out: &mut Vec<Block>) {
+    let Some(s) = m.get("content").and_then(Value::as_str) else {
+        return;
+    };
+    let (shown, paths) = mention::split(s);
+    out.push(Block::User(shown.to_string()));
+    if !paths.is_empty() {
+        out.push(Block::Footer(format!("attached {}", paths.join(" · "))));
+    }
+}
+
+/// An assistant message: its thinking (if any), its text, then one running tool row per call it asked for.
+fn push_assistant(m: &Value, out: &mut Vec<Block>, pending: &mut Vec<(usize, String)>) {
+    if let Some(r) = m.get("reasoning_content").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+        out.push(Block::Thinking { text: r.to_string() });
+    }
+    // null content = a pure tool-call message; nothing to show for it.
+    if let Some(Value::String(s)) = m.get("content").filter(|c| !c.as_str().unwrap_or("").is_empty()) {
+        out.push(Block::Assistant { text: s.clone() });
+    }
+    for c in m.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
+        let name = c.pointer("/function/name").and_then(Value::as_str).unwrap_or("?");
+        let args = c.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("");
+        out.push(Block::Tool {
+            name: name.to_string(),
+            args_preview: args.chars().take(140).collect(),
+            summary: String::new(),
+            status: ToolStatus::Running,
+            diff: None,
+            diff_stats: None,
+            output: String::new(),
+        });
+        let id = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        pending.push((out.len() - 1, id));
+    }
+}
+
+/// A tool result: fill the row its call opened — capped output, one-line summary, and success or failure
+/// from the `error:` prefix. An unmatched id (history that lost the call) is ignored.
+fn fill_tool_result(m: &Value, out: &mut [Block], pending: &mut Vec<(usize, String)>) {
+    let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
+    let Some(pos) = pending.iter().position(|(_, pid)| pid == id) else {
+        return;
+    };
+    let (bi, _) = pending.remove(pos);
+    let content = m.get("content").and_then(Value::as_str).unwrap_or("");
+    let Some(Block::Tool { status, summary, output, .. }) = out.get_mut(bi) else {
+        return;
+    };
+    *output = crate::agent::cap_output(content);
+    *status = if content.starts_with("error:") { ToolStatus::Failed } else { ToolStatus::Success };
+    *summary = crate::agent::first_line(content);
+}
+
+/// Defensive: a consistent history never leaves calls without results, but mark them interrupted rather
+/// than "running" forever if one does.
+fn mark_interrupted(out: &mut [Block], pending: Vec<(usize, String)>) {
     for (bi, _) in pending {
-        if let Some(Block::Tool {
-            status, summary, ..
-        }) = out.get_mut(bi)
-        {
+        if let Some(Block::Tool { status, summary, .. }) = out.get_mut(bi) {
             *status = ToolStatus::Failed;
             *summary = "interrupted".into();
         }
     }
-    out
 }
 
 #[cfg(test)]

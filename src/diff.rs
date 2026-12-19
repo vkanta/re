@@ -66,143 +66,152 @@ impl Ev {
 
 /// Build a unified diff (3 lines of context) between two texts.
 /// Returns an empty string when the line content is identical.
+/// Unified diff of two texts: `similar`'s ops turned into hunks with [`CTX`] lines of context.
+/// Header-less on purpose — the TUI shows the path in the tool block, and omitting `---`/`+++` keeps
+/// line-prefix parsing unambiguous for anything reading the result back.
 pub fn unified_diff(old: &str, new: &str) -> String {
     let old_l = lines(old);
     let new_l = lines(new);
     if old_l == new_l {
         return String::new();
     }
+    let ops = diff_ops(&old_l, &new_l);
+    // Which lines are worth showing: anything changed, plus context around it.
+    let (old_keep, new_keep) = kept_flags(&ops, old_l.len(), new_l.len());
+    let evs = events(&ops, &old_l, &new_l);
 
-    // Pass 1: aligned event sequence + per-line "kept" flags (within CTX of a change).
-    // similar 3.x from_slices takes slices of *references* to items.
-    let old_r: Vec<&str> = old_l.iter().map(String::as_str).collect();
-    let new_r: Vec<&str> = new_l.iter().map(String::as_str).collect();
-    let ops: Vec<DiffOp> = TextDiff::from_slices(&old_r, &new_r).ops().to_vec();
-    let mut old_keep = vec![false; old_l.len()];
-    let mut new_keep = vec![false; new_l.len()];
-    for op in &ops {
-        if matches!(op, DiffOp::Equal { .. }) {
-            continue; // equal segment: context only near real changes
-        }
-        let (o0, o1, n0, n1) = ranges(op);
-        for i in o0.saturating_sub(CTX)..o1 + CTX {
-            if i < old_keep.len() {
-                old_keep[i] = true;
-            }
-        }
-        for i in n0.saturating_sub(CTX)..n1 + CTX {
-            if i < new_keep.len() {
-                new_keep[i] = true;
-            }
-        }
-    }
-
-    let mut evs: Vec<Ev> = Vec::new();
-    for op in &ops {
-        let (o0, o1, n0, n1) = ranges(op);
-        match op {
-            DiffOp::Equal { .. } => {
-                for i in o0..o1 {
-                    evs.push(Ev::Ctx {
-                        old_i: i,
-                        new_i: n0 + (i - o0),
-                    });
-                }
-            }
-            DiffOp::Delete { .. } => {
-                for i in o0..o1 {
-                    evs.push(Ev::Del {
-                        old_i: i,
-                        new_pos: n0.min(new_l.len()),
-                    });
-                }
-            }
-            DiffOp::Insert { .. } => {
-                for i in n0..n1 {
-                    evs.push(Ev::Ins {
-                        new_i: i,
-                        old_pos: o0.min(old_l.len()),
-                    });
-                }
-            }
-            DiffOp::Replace { .. } => {
-                for i in o0..o1 {
-                    evs.push(Ev::Del {
-                        old_i: i,
-                        new_pos: n0.min(new_l.len()),
-                    });
-                }
-                for i in n0..n1 {
-                    evs.push(Ev::Ins {
-                        new_i: i,
-                        old_pos: o1.min(old_l.len()),
-                    });
-                }
-            }
-        }
-    }
-
-    // Pass 2: maximal runs of active events are hunks (non-kept context = gap).
-    // No `---`/`+++` file headers: the TUI shows the path in the tool block, and
-    // header-less output keeps line-prefix parsing unambiguous.
     let mut out = String::new();
-    let mut i = 0usize;
-    while i < evs.len() {
-        if !evs[i].active(kept_ctx_flag(&evs[i], &old_keep, &new_keep)) {
-            i += 1;
-            continue;
-        }
-        // collect the run
-        let start = i;
-        while i < evs.len() && evs[i].active(kept_ctx_flag(&evs[i], &old_keep, &new_keep)) {
-            i += 1;
-        }
-        let run = &evs[start..i];
-
-        // header positions: first real old/new index in the run (or insertion/deletion point)
-        let mut o_start: Option<usize> = None;
-        let mut n_start: Option<usize> = None;
-        let mut o_cnt = 0usize;
-        let mut n_cnt = 0usize;
-        for ev in run {
-            match ev {
-                Ev::Ctx { old_i, new_i } => {
-                    o_start.get_or_insert(*old_i);
-                    n_start.get_or_insert(*new_i);
-                    o_cnt += 1;
-                    n_cnt += 1;
-                }
-                Ev::Del { old_i, new_pos } => {
-                    o_start.get_or_insert(*old_i);
-                    // insertion point in the new text: merge as a candidate start (min)
-                    n_start = Some(n_start.map(|c| c.min(*new_pos)).unwrap_or(*new_pos));
-                }
-                Ev::Ins { new_i, old_pos } => {
-                    n_start.get_or_insert(*new_i);
-                    o_start = Some(o_start.map(|c| c.min(*old_pos)).unwrap_or(*old_pos));
-                }
-            }
-        }
-        let (o_start, n_start) = (o_start.unwrap_or(0), n_start.unwrap_or(0));
-
-        out.push_str(&format!(
-            "@@ -{},{} +{},{} @@\n",
-            o_start.saturating_add(1),
-            o_cnt.max(1),
-            n_start.saturating_add(1),
-            n_cnt.max(1)
-        ));
-        for ev in run {
-            match ev {
-                Ev::Ctx { old_i, .. } => out.push_str(&format!(" {}\n", old_l[*old_i])),
-                Ev::Del { old_i, .. } => out.push_str(&format!("-{}\n", old_l[*old_i])),
-                Ev::Ins { new_i, .. } => out.push_str(&format!("+{}\n", new_l[*new_i])),
-            }
-        }
+    for run in hunks(&evs, &old_keep, &new_keep) {
+        push_hunk(&mut out, run, &old_l, &new_l);
     }
     out
 }
 
+/// Aligned edit operations between the two line lists. `similar` 3.x takes slices of *references*.
+fn diff_ops(old_l: &[String], new_l: &[String]) -> Vec<DiffOp> {
+    let old_r: Vec<&str> = old_l.iter().map(String::as_str).collect();
+    let new_r: Vec<&str> = new_l.iter().map(String::as_str).collect();
+    TextDiff::from_slices(&old_r, &new_r).ops().to_vec()
+}
+
+/// Per-line "show me" flags: every changed line and [`CTX`] rows either side of each change. Equal
+/// segments far from a change stay out, which is what keeps the output readable on big files.
+fn kept_flags(ops: &[DiffOp], old_len: usize, new_len: usize) -> (Vec<bool>, Vec<bool>) {
+    let mut old_keep = vec![false; old_len];
+    let mut new_keep = vec![false; new_len];
+    for op in ops.iter().filter(|op| !matches!(op, DiffOp::Equal { .. })) {
+        let (o0, o1, n0, n1) = ranges(op);
+        mark(&mut old_keep, o0.saturating_sub(CTX)..(o1 + CTX));
+        mark(&mut new_keep, n0.saturating_sub(CTX)..(n1 + CTX));
+    }
+    (old_keep, new_keep)
+}
+
+fn mark(flags: &mut [bool], range: std::ops::Range<usize>) {
+    for i in range {
+        if let Some(f) = flags.get_mut(i) {
+            *f = true;
+        }
+    }
+}
+
+/// The aligned line sequence a diff is rendered from: one event per old/new line, in order.
+fn events(ops: &[DiffOp], old_l: &[String], new_l: &[String]) -> Vec<Ev> {
+    let mut evs = Vec::new();
+    for op in ops {
+        let (o0, o1, n0, n1) = ranges(op);
+        match op {
+            DiffOp::Equal { .. } => {
+                for i in o0..o1 {
+                    evs.push(Ev::Ctx { old_i: i, new_i: n0 + (i - o0) });
+                }
+            }
+            DiffOp::Delete { .. } | DiffOp::Replace { .. } => {
+                for i in o0..o1 {
+                    evs.push(Ev::Del { old_i: i, new_pos: n0.min(new_l.len()) });
+                }
+                if matches!(op, DiffOp::Replace { .. }) {
+                    for i in n0..n1 {
+                        evs.push(Ev::Ins { new_i: i, old_pos: o1.min(old_l.len()) });
+                    }
+                }
+            }
+            DiffOp::Insert { .. } => {
+                for i in n0..n1 {
+                    evs.push(Ev::Ins { new_i: i, old_pos: o0.min(old_l.len()) });
+                }
+            }
+        }
+    }
+    evs
+}
+
+/// Maximal runs of active events — one per hunk. Unkept context is a gap that ends the run.
+fn hunks<'a>(evs: &'a [Ev], old_keep: &[bool], new_keep: &[bool]) -> Vec<&'a [Ev]> {
+    let active = |ev: &Ev| ev.active(kept_ctx_flag(ev, old_keep, new_keep));
+    let mut runs = Vec::new();
+    let mut i = 0usize;
+    while i < evs.len() {
+        if !active(&evs[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < evs.len() && active(&evs[i]) {
+            i += 1;
+        }
+        runs.push(&evs[start..i]);
+    }
+    runs
+}
+
+/// One hunk: its `@@` header, then the lines with their prefixes. Positions come from the first real
+/// old/new index in the run, or — for a pure insertion or deletion — from where it lands.
+fn push_hunk(out: &mut String, run: &[Ev], old_l: &[String], new_l: &[String]) {
+    let (o_start, n_start, o_cnt, n_cnt) = hunk_positions(run);
+    out.push_str(&format!(
+        "@@ -{},{} +{},{} @@\n",
+        o_start.saturating_add(1),
+        o_cnt.max(1),
+        n_start.saturating_add(1),
+        n_cnt.max(1)
+    ));
+    for ev in run {
+        match ev {
+            Ev::Ctx { old_i, .. } => out.push_str(&format!(" {}\n", old_l[*old_i])),
+            Ev::Del { old_i, .. } => out.push_str(&format!("-{}\n", old_l[*old_i])),
+            Ev::Ins { new_i, .. } => out.push_str(&format!("+{}\n", new_l[*new_i])),
+        }
+    }
+}
+
+/// `(first old line, first new line, old count, new count)` for a hunk. Deletions and insertions do not
+/// advance the *other* side's start; they only offer an earlier insertion point, hence the `min`s.
+fn hunk_positions(run: &[Ev]) -> (usize, usize, usize, usize) {
+    let mut o_start: Option<usize> = None;
+    let mut n_start: Option<usize> = None;
+    let mut o_cnt = 0usize;
+    let mut n_cnt = 0usize;
+    for ev in run {
+        match ev {
+            Ev::Ctx { old_i, new_i } => {
+                o_start.get_or_insert(*old_i);
+                n_start.get_or_insert(*new_i);
+                o_cnt += 1;
+                n_cnt += 1;
+            }
+            Ev::Del { old_i, new_pos } => {
+                o_start.get_or_insert(*old_i);
+                n_start = Some(n_start.map(|c| c.min(*new_pos)).unwrap_or(*new_pos));
+            }
+            Ev::Ins { new_i, old_pos } => {
+                n_start.get_or_insert(*new_i);
+                o_start = Some(o_start.map(|c| c.min(*old_pos)).unwrap_or(*old_pos));
+            }
+        }
+    }
+    (o_start.unwrap_or(0), n_start.unwrap_or(0), o_cnt, n_cnt)
+}
 fn kept_ctx_flag(ev: &Ev, old_keep: &[bool], new_keep: &[bool]) -> bool {
     match ev {
         Ev::Ctx { old_i, new_i } => old_keep[*old_i] && new_keep[*new_i],

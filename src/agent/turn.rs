@@ -151,6 +151,108 @@ async fn sleep_cancellable(delay: Duration, cancel: &AtomicBool) -> bool {
     !cancel.load(Ordering::Relaxed)
 }
 
+/// What a finished `run_turn` hands back: conversation, token usage, decode timing.
+type TurnResult = Result<(Vec<Value>, Option<(u64, u64)>, Option<(u64, f64)>)>;
+
+/// What one iteration of the turn decided: send that model call again, or the turn is over.
+enum Step {
+    Again,
+    Done(TurnResult),
+}
+
+/// Everything one user turn carries between its model calls: the conversation and where it may safely be
+/// rolled back to, the throughput samples for the final tok/s figure, the retry budget in use, and what
+/// the last failure looked like (for the log line).
+struct TurnState {
+    history: Vec<Value>,
+    /// Index the conversation may be left at if this turn dies: just after the user message, then after
+    /// every *complete* tool round. Rolling back here rather than to the prompt is what keeps finished
+    /// work — and any files it changed — in the conversation when a connection drops mid-turn.
+    safe_len: usize,
+    /// Complete tool rounds committed (for the "what survived" note).
+    rounds: usize,
+    samples: Vec<DecodeSample>,
+    last_usage: Option<(u64, u64)>,
+    /// Retries spent on the *current* model call; reset after every successful one.
+    attempt: usize,
+    started: Instant,
+    /// Prompt size of the request in flight — what a failure log names, since an oversized context is
+    /// what makes a server drop a connection mid-generation.
+    prompt_estimate: u64,
+}
+
+impl TurnState {
+    /// `start_len` is the conversation length *before* the user message was pushed: the safe point is
+    /// just past it.
+    fn new(history: Vec<Value>, start_len: usize) -> Self {
+        Self {
+            history,
+            safe_len: start_len + 1,
+            rounds: 0,
+            samples: Vec::new(),
+            last_usage: None,
+            attempt: 0,
+            started: Instant::now(),
+            prompt_estimate: 0,
+        }
+    }
+
+    /// Fold a finished model call into the accounting and return how many deltas it generated — the
+    /// number that decides whether its failure earns the larger retry budget.
+    fn record(&mut self, mut sample: DecodeSample, usage: Option<(u64, u64)>) -> u64 {
+        sample.seal(usage.map(|(_, c)| c));
+        let deltas = sample.deltas; // needed after the sample moves into `samples`
+        self.samples.push(sample);
+        deltas
+    }
+
+    /// End the turn as cancelled, keeping whatever rounds were complete.
+    fn cancelled(&mut self, tx: &UnboundedSender<AgentEvent>) -> Step {
+        end_turn(
+            &mut self.history,
+            self.safe_len,
+            self.rounds,
+            tx,
+            NoteKind::Info,
+            "cancelled".into(),
+        );
+        Step::Done(Ok((std::mem::take(&mut self.history), self.last_usage, None)))
+    }
+
+    /// End the turn on a failure whose retries are spent: one log line with the context needed to
+    /// diagnose it, then the note the user sees.
+    fn failed(&mut self, tx: &UnboundedSender<AgentEvent>, msg: String) -> Step {
+        end_turn(
+            &mut self.history,
+            self.safe_len,
+            self.rounds,
+            tx,
+            NoteKind::Error,
+            msg,
+        );
+        Step::Done(Ok((std::mem::take(&mut self.history), self.last_usage, None)))
+    }
+
+    /// [`TurnState::failed`] for a stream that died: names the phase, how far it got and the prompt size.
+    fn gave_up(
+        &mut self,
+        tx: &UnboundedSender<AgentEvent>,
+        phase: &str,
+        err: &str,
+        chunks: usize,
+        deltas: u64,
+    ) -> Step {
+        log_call_failure(
+            phase,
+            self.samples.len(),
+            self.started.elapsed(),
+            self.prompt_estimate,
+            &format!("{err} ({chunks} chunks, {deltas} generated deltas)"),
+        );
+        self.failed(tx, format!("stream failed: {}{}", err, lost_link_hint(err)))
+    }
+}
+
 /// Outcome of deciding what to do about a failed model call.
 enum Retry {
     /// Send the request again (the note announcing it has already gone out).
@@ -206,6 +308,7 @@ fn lost_link_hint(err: &str) -> &'static str {
 /// stream cut short without `[DONE]`, which counts as a failure too; see [`drain_call`]).
 struct Call {
     turn: AssistantTurn,
+    /// Decode accounting for this call; `take`n by the caller once it has been folded into the turn.
     sample: DecodeSample,
     /// SSE events received, generated or not.
     chunks: usize,
@@ -273,6 +376,9 @@ impl Agent {
     /// excluded — it is prepended from `cfg`) and returns the updated history plus final
     /// token usage. Errors are surfaced as [`AgentEvent::Note`] events so the UI always
     /// ends up unlocked with a consistent transcript.
+    /// Run one user turn: push the prompt, then repeat model call → tools until the model answers in
+    /// prose or the turn is cancelled/failed. The bookkeeping lives in [`TurnState`] so each iteration
+    /// can be a small function; `Again` means "send that model call once more".
     pub async fn run_turn(
         &self,
         mut history: Vec<Value>,
@@ -280,197 +386,159 @@ impl Agent {
         cfg: &TurnConfig,
         tx: UnboundedSender<AgentEvent>,
         cancel: Arc<AtomicBool>,
-    ) -> Result<(Vec<Value>, Option<(u64, u64)>, Option<(u64, f64)>)> {
+    ) -> TurnResult {
         let start_len = history.len();
         history.push(json!({ "role": "user", "content": user_input }));
-
-        let mut last_usage: Option<(u64, u64)> = None;
-        // Decode-throughput accounting for the whole turn: one sample per model call (tool rounds
-        // included), turned into a single figure by [`turn_timing`] at the end.
-        let mut samples: Vec<DecodeSample> = Vec::new();
-        // Retries spent on the *current* model call: transient failures before anything
-        // reaches the UI are retried with backoff (see the two `continue 'step` sites).
-        // Reset after every successful call so each tool round gets a fresh budget.
-        let mut attempt = 0usize;
-        // Where this conversation may safely be left if the turn dies: just after the user
-        // message, then after every *complete* tool round (assistant tool calls plus all of their
-        // results). A failure rolls back to it rather than discarding the whole turn — the rounds
-        // already paid for, and any files they changed, stay in the conversation so the next
-        // prompt continues from them instead of asking the model about work it cannot see.
-        let mut safe_len = start_len + 1;
-        // Complete tool rounds committed to `history` (for the "what survived" note).
-        let mut rounds = 0usize;
-        let turn_start = Instant::now();
-
-        'step: loop {
-            if cancel.load(Ordering::Relaxed) {
-                end_turn(&mut history, safe_len, rounds, &tx, NoteKind::Info, "cancelled".into());
-                return Ok((history, last_usage, None));
+        let mut st = TurnState::new(history, start_len);
+        loop {
+            match self.step(&mut st, cfg, &tx, &cancel).await {
+                Step::Again => continue,
+                Step::Done(result) => return result,
             }
-
-            // ---- stream one assistant turn -----------------------------------
-            let mut request_messages: Vec<Value> =
-                vec![json!({ "role": "system", "content": cfg.system_prompt })];
-            request_messages.extend_from_slice(&history);
-            let tools_spec = self.tools.openai_specs();
-
-            // Live context metering: every model call (including tool rounds inside one
-            // user turn) refreshes the UI's prompt-size estimate. Without this the bar
-            // only counted streamed deltas and badly under-reported agentic turns.
-            let prompt_estimate = estimate_history_tokens(&request_messages);
-            let _ = tx.send(AgentEvent::ContextEstimate(prompt_estimate));
-
-            let llm = crate::lock_unpoisoned(&self.llm).clone();
-            let mut src = match llm
-                .chat_stream(
-                    &cfg.model,
-                    &request_messages,
-                    &tools_spec,
-                    &cfg.params,
-                    cfg.reasoning_effort,
-                )
-                .await
-            {
-                Ok(src) => src,
-                Err(e) => {
-                    // Transport-level failure (connect refused/timed out, TLS, send — no HTTP
-                    // answer to this request exists): an identical retry may succeed while a
-                    // server restarts or a VPN link comes back. An HTTP status rejection is the
-                    // server's deliberate verdict on this exact request; retrying cannot change
-                    // it, so those still fail immediately.
-                    if !is_transient_transport_error(&e) || attempt + 1 >= STREAM_MAX_ATTEMPTS {
-                        log_call_failure(
-                            "connect",
-                            samples.len() + 1,
-                            turn_start.elapsed(),
-                            prompt_estimate,
-                            &format!("{e:#}"),
-                        );
-                        end_turn(
-                            &mut history,
-                            safe_len,
-                            rounds,
-                            &tx,
-                            NoteKind::Error,
-                            format!("connection failed: {e:#}"),
-                        );
-                        return Ok((history, last_usage, None));
-                    }
-                    attempt += 1;
-                    let retrying = wait_to_retry(
-                        &tx,
-                        "connection failed",
-                        &format!("{e:#}"),
-                        attempt,
-                        STREAM_MAX_ATTEMPTS,
-                        retry_backoff(attempt),
-                        &cancel,
-                    )
-                    .await;
-                    if !retrying {
-                        end_turn(
-                            &mut history,
-                            safe_len,
-                            rounds,
-                            &tx,
-                            NoteKind::Info,
-                            "cancelled".into(),
-                        );
-                        return Ok((history, last_usage, None));
-                    }
-                    continue 'step;
-                }
-            };
-
-            let Call {
-                turn,
-                mut sample,
-                chunks,
-                stream_err,
-            } = drain_call(&mut src, &tx, &cancel).await;
-            sample.seal(turn.usage.map(|(_, c)| c));
-            let deltas = sample.deltas; // the sample moves into `samples`; the budget needs it after
-            samples.push(sample);
-
-            if let Some(err) = stream_err {
-                match retry_stream(&tx, &cancel, &err, deltas, &mut attempt).await {
-                    Retry::Again => continue 'step,
-                    Retry::Cancelled => {
-                        end_turn(
-                            &mut history,
-                            safe_len,
-                            rounds,
-                            &tx,
-                            NoteKind::Info,
-                            "cancelled".into(),
-                        );
-                        return Ok((history, last_usage, None));
-                    }
-                    Retry::GiveUp => {
-                        log_call_failure(
-                            "stream",
-                            samples.len(),
-                            turn_start.elapsed(),
-                            prompt_estimate,
-                            &format!("{err} ({chunks} chunks, {deltas} generated deltas)"),
-                        );
-                        end_turn(
-                            &mut history,
-                            safe_len,
-                            rounds,
-                            &tx,
-                            NoteKind::Error,
-                            format!("stream failed: {}{}", err, lost_link_hint(&err)),
-                        );
-                        return Ok((history, last_usage, None));
-                    }
-                }
-            }
-
-            attempt = 0; // this model call completed — the next one gets a fresh retry budget
-
-            if cancel.load(Ordering::Relaxed) {
-                // Keep any partial assistant text so it is sent on the next turn and the
-                // model can finish what it started; in-flight tool-call fragments are
-                // dropped (their JSON may be incomplete).
-                if !turn.content.is_empty() || !turn.reasoning.is_empty() {
-                    history.push(assistant_msg(&turn));
-                }
-                let _ = tx.send(AgentEvent::Note(
-                    NoteKind::Info,
-                    format!("cancelled{}", kept_hint(rounds)),
-                ));
-                return Ok((history, last_usage, None));
-            }
-
-            last_usage = turn.usage.or(last_usage);
-
-            // ---- branch: tools or final text ----------------------------------
-            if turn.wants_tools() {
-                let cancelled = self.run_tool_round(&turn, &mut history, &tx, &cancel).await;
-                if cancelled {
-                    // The round is incomplete (an assistant tool-call message whose results never
-                    // all arrived — strict servers reject that), so it rolls back with the rest.
-                    end_turn(
-                        &mut history,
-                        safe_len,
-                        rounds,
-                        &tx,
-                        NoteKind::Info,
-                        "cancelled".into(),
-                    );
-                    return Ok((history, last_usage, None));
-                }
-                safe_len = history.len(); // this round is complete and durable
-                rounds += 1;
-                continue; // next step: model sees the tool results
-            }
-
-            // ---- final text ----------------------------------------------------
-            history.push(assistant_msg(&turn));
-            let timing = turn_timing(&samples);
-            return Ok((history, last_usage, timing));
         }
+    }
+
+    /// One iteration of the turn: open a model call (retrying a connect failure), read it to the end
+    /// (retrying a drop), then commit — tool round or final answer. Every exit is either `Again` or the
+    /// finished turn, so `run_turn` itself stays a loop.
+    async fn step(
+        &self,
+        st: &mut TurnState,
+        cfg: &TurnConfig,
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Step {
+        if cancel.load(Ordering::Relaxed) {
+            return st.cancelled(tx);
+        }
+        let mut src = match self.open_call(st, cfg, tx).await {
+            Ok(src) => src,
+            Err(e) => return self.on_connect_failure(st, &e, tx, cancel).await,
+        };
+
+        let mut call = drain_call(&mut src, tx, cancel).await;
+        let deltas = st.record(std::mem::take(&mut call.sample), call.turn.usage);
+        if let Some(err) = call.stream_err.clone() {
+            match retry_stream(tx, cancel, &err, deltas, &mut st.attempt).await {
+                Retry::Again => return Step::Again,
+                Retry::Cancelled => return st.cancelled(tx),
+                Retry::GiveUp => {
+                    return st.gave_up(tx, "stream", &err, call.chunks, deltas)
+                }
+            }
+        }
+
+        st.attempt = 0; // this model call completed — the next one gets a fresh retry budget
+        self.commit(st, call.turn, tx, cancel).await
+    }
+
+    /// Build and send one request: system prompt + history + tool specs, with the context estimate the
+    /// UI's meter shows refreshed for every call (tool rounds included, not just the first).
+    async fn open_call(
+        &self,
+        st: &mut TurnState,
+        cfg: &TurnConfig,
+        tx: &UnboundedSender<AgentEvent>,
+    ) -> anyhow::Result<crate::openai::EventSource> {
+        let mut messages = vec![json!({ "role": "system", "content": cfg.system_prompt })];
+        messages.extend_from_slice(&st.history);
+        st.prompt_estimate = estimate_history_tokens(&messages);
+        let _ = tx.send(AgentEvent::ContextEstimate(st.prompt_estimate));
+
+        let llm = crate::lock_unpoisoned(&self.llm).clone();
+        llm.chat_stream(
+            &cfg.model,
+            &messages,
+            &self.tools.openai_specs(),
+            &cfg.params,
+            cfg.reasoning_effort,
+        )
+        .await
+    }
+
+    /// A request that never got an HTTP answer: retryable while the budget lasts (a server restarting or
+    /// a link coming back may succeed on an identical send), final otherwise. An HTTP status rejection is
+    /// the server's verdict on this exact request and is never re-sent — see `is_transient_transport_error`.
+    async fn on_connect_failure(
+        &self,
+        st: &mut TurnState,
+        e: &anyhow::Error,
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Step {
+        if !is_transient_transport_error(e) || st.attempt + 1 >= STREAM_MAX_ATTEMPTS {
+            log_call_failure(
+                "connect",
+                st.samples.len() + 1,
+                st.started.elapsed(),
+                st.prompt_estimate,
+                &format!("{e:#}"),
+            );
+            return st.failed(tx, format!("connection failed: {e:#}"));
+        }
+        st.attempt += 1;
+        let retrying = wait_to_retry(
+            tx,
+            "connection failed",
+            &format!("{e:#}"),
+            st.attempt,
+            STREAM_MAX_ATTEMPTS,
+            retry_backoff(st.attempt),
+            cancel,
+        )
+        .await;
+        if retrying {
+            Step::Again
+        } else {
+            st.cancelled(tx)
+        }
+    }
+
+    /// What happens after a model call that ran to completion: Esc keeps any partial answer and stops,
+    /// tool calls run their round and the loop continues, prose ends the turn.
+    async fn commit(
+        &self,
+        st: &mut TurnState,
+        turn: AssistantTurn,
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Step {
+        if cancel.load(Ordering::Relaxed) {
+            // Keep any partial assistant text so it is sent on the next turn and the model can finish
+            // what it started; in-flight tool-call fragments are dropped (their JSON may be incomplete).
+            if !turn.content.is_empty() || !turn.reasoning.is_empty() {
+                st.history.push(assistant_msg(&turn));
+            }
+            let _ = tx.send(AgentEvent::Note(
+                NoteKind::Info,
+                format!("cancelled{}", kept_hint(st.rounds)),
+            ));
+            return Step::Done(Ok((
+                std::mem::take(&mut st.history),
+                st.last_usage,
+                None,
+            )));
+        }
+
+        st.last_usage = turn.usage.or(st.last_usage);
+
+        if turn.wants_tools() {
+            let cancelled = self
+                .run_tool_round(&turn, &mut st.history, tx, cancel)
+                .await;
+            if cancelled {
+                // The round is incomplete (an assistant tool-call message whose results never all
+                // arrived — strict servers reject that), so it rolls back with the rest.
+                return st.cancelled(tx);
+            }
+            st.safe_len = st.history.len(); // this round is complete and durable
+            st.rounds += 1;
+            return Step::Again; // next step: the model sees the tool results
+        }
+
+        st.history.push(assistant_msg(&turn));
+        let timing = turn_timing(&st.samples);
+        Step::Done(Ok((std::mem::take(&mut st.history), st.last_usage, timing)))
     }
 
 
