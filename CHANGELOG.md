@@ -6,21 +6,36 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-19
+## [0.9.0] - 2026-12-20
 
 ### Added
 
 - **Plan mode** (`/plan`): turns run read-only — the model can `search`, `read` and `web_fetch`, and cannot
   write, edit, run bash or spawn subagents. Enforced twice rather than by prompt alone: mutating tools are left
   out of the request's tool list *and* refused at dispatch if a model calls one anyway (the refusal comes back
-  as a tool result naming plan mode, so it can propose instead). The system prompt asks for a numbered plan;
-  The status bar shows an amber `PLAN` beside the model, idle and *while a turn runs*, so a mode you forgot
-  you turned on cannot quietly restrict (or free) what the model does; `/build` leaves it explicitly, and both
-  directions are written to the transcript. Per run — not persisted.
+  as a tool result naming plan mode, so it can propose instead). The system prompt asks for a numbered plan
+  with files and risks. Per run — not persisted: restarting cannot leave an invisible restriction in place.
+- **`/build`**: leaves plan mode by name (`/plan` toggles). An amber `PLAN` marker sits beside the model in the
+  status bar both when idle and *while a turn runs*, so a mode you forgot you turned on cannot quietly restrict
+  what the model does; asking for the mode you are already in says so instead of pretending something changed,
+  and switching either way is written to the transcript.
 - **`/continue`**: resume after a failed or cancelled turn. Since a failure now keeps the rounds it finished,
   the conversation is mid-flight rather than lost — this sends "continue where you stopped" instead of making
   you retype the prompt. Refused (with a reason in the status line) while a turn is running or compaction is
   in flight, and on an empty session.
+
+### Fixed
+
+- **Compaction and prompt suggestions survive a hiccup**: both are single-shot model calls with no tool round
+  to fall back on, so one dropped stream used to fail the whole compaction (leaving the conversation over
+  budget) or silently lose a ghost suggestion. They now retry transient failures like any other call — and
+  transient *HTTP* verdicts (408/425/429/502/503/504, i.e. a proxy or a restarting server) are retried too,
+  while a 400 or 401 stays final because an identical send cannot change it.
+
+## [0.8.0] - 2026-12-19
+
+### Added
+
 - **Language-server queries as tools**: `lsp_definition`, `lsp_references`, `lsp_hover` and
   `lsp_symbols` let the model ask the server that already runs for diagnostics instead of guessing
   from text — where a symbol is defined, every use of it across the project (with the source line
@@ -88,11 +103,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **Compaction and prompt suggestions survive a hiccup**: both are single-shot model calls with no tool round
-  to fall back on, so one dropped stream used to fail the whole compaction (leaving the conversation over
-  budget) or silently lose a ghost suggestion. They now retry transient failures like any other call — and
-  transient *HTTP* verdicts (408/425/429/502/503/504, i.e. a proxy or a restarting server) are retried too,
-  while a 400 or 401 stays final because an identical send cannot change it.
 - **A dropped connection no longer throws away the turn's finished work**: history used to roll back
   to the user message on any failure, so a stream that died on model call #8 discarded every tool
   round before it — including files already written — while the transcript still showed them, leaving
@@ -200,7 +210,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 First tagged release. See the git history for the full development log leading
 up to this point.
 
-[Unreleased]: https://github.com/vkanta/re/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/vkanta/re/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/vkanta/re/releases/tag/v0.9.0
 [0.8.0]: https://github.com/vkanta/re/releases/tag/v0.8.0
 [0.7.0]: https://github.com/vkanta/re/releases/tag/v0.7.0
 [0.6.0]: https://github.com/vkanta/re/releases/tag/v0.6.0
