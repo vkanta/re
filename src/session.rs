@@ -116,6 +116,13 @@ impl Store {
         Ok(())
     }
 
+    /// A store rooted at an arbitrary directory — tests only, so they never touch the real state dir.
+    #[cfg(test)]
+    pub(crate) fn at(dir: PathBuf) -> Store {
+        std::fs::create_dir_all(&dir).ok();
+        Store { dir }
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }

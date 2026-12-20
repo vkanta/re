@@ -657,6 +657,20 @@ the server's own limit applies.
 - **Logs:** `~/.local/state/re/re.log` (rotates once at 2 MB). Raise verbosity
   with `RE_LOG=debug re`.
 
+## Contributing
+
+The tree is rustfmt-clean and CI fails on `cargo fmt --all --check`, so run it before committing:
+
+```sh
+cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+`git blame` skips the one-off reformat commit if you point it at the ignore file once:
+
+```sh
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```
+
 ## License & authorship
 
 Copyright © 2026 **Vasileios Kantartzis** ([vkanta@yahoo.com](mailto:vkanta@yahoo.com)).

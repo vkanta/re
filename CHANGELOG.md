@@ -6,6 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Session tests**: `src/tui/sessions.rs` had none, and it holds every destructive path in the app — `d` to
+  delete a conversation, resuming over the one on screen, and the lazy file creation behind both. Seven tests now
+  drive them through real session files: delete needs a second press *on the same row* (moving disarms), the
+  active session cannot be deleted, resume swaps the transcript and takes the lock, resume is refused mid-turn,
+  startup gives up rather than resurrecting an older conversation when the newest one is open elsewhere, saving
+  creates no file for an empty history and warns once when it fails, and `n` releases the previous lock.
+
 ### Added
 
 - **`/compact`**: summarize the older conversation on demand instead of waiting for auto-compaction to cross
