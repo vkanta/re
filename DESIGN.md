@@ -324,9 +324,13 @@ name goes out as configured — guessing wrong costs one failed request, which b
 that may be valid on a server we simply could not read.
 
 Where the fallback is *reported* differs by how often the job runs: compaction says so in the transcript (rare
-enough to be news), suggestions do not (a note per keystroke would be noise, and the log carries it). Startup
-checks all three keys at once — including `scout_model`, which subagents take verbatim at wiring time and so
-would otherwise fail every `task` call with an opaque API error.
+enough to be news), suggestions do not (a note per keystroke would be noise, and the log carries it). Scouting
+resolves when subagents are wired and stays silent for the same reason — `unusable_role_models` already names
+it once at startup.
+
+That startup check covers all three keys regardless of whether their job ever runs, which matters for
+`scout_model`: with `[agent].subagents = false` nothing else would look at it, so a typo would sit unnoticed
+until subagents were switched on.
 
 ## TUI state machine
 

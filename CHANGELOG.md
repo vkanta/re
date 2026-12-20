@@ -14,6 +14,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when the conversation is short enough that only the kept tail exists. This also makes good on the advice
   `agent/compact.rs` was already giving: "no way back but `/compact` again" referred to a command that did not
   exist until now.
+- **`[agent].scout_model` is now resolved like the other roles.** It was the one role still passed to subagents
+  verbatim: they are wired once at startup, before model discovery finished, so a stale or completion-only name
+  failed *every* `task` call with an opaque API error. It now goes through the same rule as compaction and
+  suggestions, resolved when the runner is built — with no second warning, since the startup notes already name
+  it (and still do when `[agent].subagents` is off, where nothing else would look at the config).
 - **Model roles**: `[agent].compact_model` (summarising when compaction fires) and `[agent].suggest_model`
   (as-you-type continuation) join the existing `scout_model`, each defaulting to the selected model — cheap
   jobs need not use the model you converse in. A configured name no provider can serve falls back to the

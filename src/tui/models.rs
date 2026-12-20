@@ -318,9 +318,10 @@ pub(crate) fn role_model(configured: &str, models: &[ModelInfo], fallback: &str)
 }
 
 /// Configured role models no provider can serve today, as one line each — reported once at startup rather
-/// than discovered mid-job. `scout_model` belongs here even though only compaction and suggestions resolve
-/// their model at use time: subagents are wired once at startup, so a bad name there fails every `task` call
-/// with an opaque API error instead of saying what is wrong.
+/// than discovered mid-job. Each role resolves on its own schedule (compaction and suggestions at use time,
+/// subagents when they are wired), but all three are checked here so a bad name is named before the first job
+/// that would fail on it — including `scout_model` when `[agent].subagents` is off, where nothing else would
+/// ever look at it.
 pub(crate) fn unusable_role_models(app: &App) -> Vec<String> {
     let fallback = app.active_model.as_deref().unwrap_or_default();
     let configured = [

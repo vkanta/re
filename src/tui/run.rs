@@ -86,7 +86,7 @@ async fn startup(cfg: Config, cfg_path: PathBuf, root: PathBuf, new_session: boo
     let (reasoning_effort, effort_warn) = initial_reasoning_effort(&cfg);
 
     let (agent, agent_tx, builtin_tools, unknown_tools) =
-        wire_agent(registry, &root, llm, &active_model, &cfg);
+        wire_agent(registry, &root, llm, &models, &active_model, &cfg);
 
     let mut app = App::from_startup(
         cfg,
@@ -138,6 +138,7 @@ fn wire_agent(
     mut registry: Registry,
     root: &std::path::Path,
     llm: LlmClient,
+    models: &[ModelInfo],
     active_model: &Option<String>,
     cfg: &Config,
 ) -> (
@@ -154,6 +155,7 @@ fn wire_agent(
             root,
             &llm,
             active_model.clone().unwrap_or_default(),
+            scout_model_for(cfg, models, active_model),
             cfg,
         );
     }
@@ -285,11 +287,28 @@ async fn connect_mcp_servers(cfg: &Config, registry: &mut Registry) -> Vec<(Stri
 }
 
 /// Workers get every built-in tool except `task` itself (no recursive spawning).
+/// The model subagents run on: `[agent].scout_model` resolved against what the providers actually offer.
+///
+/// Resolved here rather than inside the runner because subagents are wired once, at startup — a stale or
+/// completion-only name would otherwise fail *every* `task` call with an opaque API error instead of being
+/// caught before the first one. The fallback is silent on purpose: [`super::models::unusable_role_models`]
+/// already reports it among the startup notes, and naming one misconfiguration twice is noise.
+fn scout_model_for(cfg: &Config, models: &[ModelInfo], active_model: &Option<String>) -> String {
+    super::models::role_model(
+        &cfg.agent.scout_model,
+        models,
+        active_model.as_deref().unwrap_or_default(),
+    )
+    .id
+}
+
 fn wire_subagents(
     registry: &mut Registry,
     root: &std::path::Path,
     llm: &LlmClient,
     model: String,
+    // Already resolved against the provider listings by `wire_agent`; empty means "use `model`".
+    scout_model: String,
     cfg: &Config,
 ) {
     let worker_tools: Vec<String> = registry
@@ -303,7 +322,7 @@ fn wire_subagents(
         llm.clone(),
         worker_tools,
         model,
-        cfg.agent.scout_model.clone(),
+        scout_model,
         cfg.agent.max_parallel,
     )));
 }
@@ -475,6 +494,51 @@ async fn refresh_lsp_sidebar(app: &mut App) {
     }
 }
 
+
+    /// The scout model must arrive resolved, not verbatim: subagents are wired once at startup, so a name no
+    /// provider offers would otherwise 400 on every `task` call instead of being caught up front.
+    #[test]
+    fn the_scout_model_is_resolved_before_subagents_are_wired() {
+        // A Copilot model that is listed but cannot serve /chat/completions — the one case where being
+        // offered is not enough (local models are always chat-capable, so `via_copilot` decides it).
+        let copilot_completion_only = ModelInfo {
+            id: "text-embedding".into(),
+            display_name: "text-embedding".into(),
+            loaded: true,
+            context_length: None,
+            via_copilot: true,
+            chat_completions: false,
+        };
+        let offered = vec![
+            ModelInfo {
+                id: "gpt-4.1".into(),
+                display_name: "gpt-4.1".into(),
+                loaded: true,
+                context_length: None,
+                via_copilot: false,
+                chat_completions: true,
+            },
+            copilot_completion_only,
+        ];
+
+        // Unset: subagents run on the selected model (the runner's own empty-string rule agrees).
+        let mut cfg = Config::default();
+        assert_eq!(scout_model_for(&cfg, &offered, &Some("gpt-4.1".into())), "gpt-4.1");
+
+        // Offered and able to serve chat: used as configured.
+        cfg.agent.scout_model = "gpt-4.1".into();
+        assert_eq!(scout_model_for(&cfg, &offered, &Some("other".into())), "gpt-4.1");
+
+        // Listed but completion-only, or not offered at all: the selected model, never the bad name.
+        cfg.agent.scout_model = "text-embedding".into();
+        assert_eq!(scout_model_for(&cfg, &offered, &Some("gpt-4.1".into())), "gpt-4.1");
+        cfg.agent.scout_model = "typo-model".into();
+        assert_eq!(scout_model_for(&cfg, &offered, &Some("gpt-4.1".into())), "gpt-4.1");
+
+        // Nothing discovered from either provider: no basis to contradict the config, so it passes through.
+        cfg.agent.scout_model = "typo-model".into();
+        assert_eq!(scout_model_for(&cfg, &[], &Some("gpt-4.1".into())), "typo-model");
+    }
 #[cfg(test)]
 mod tests {
     /// Regression test for the lost-LSP-update bug. Two defects compounded: (1) the wakeups
