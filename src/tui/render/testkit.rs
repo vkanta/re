@@ -42,7 +42,7 @@ pub(super) fn tool(
 
 /// An `App` wired just enough to draw: no server, no LSP, an empty model list. Everything the main
 /// view reads is set by hand afterwards (transcript, `generating`, scroll state).
-pub(super) fn app_with(blocks: Vec<Block>, generating: bool) -> App {
+pub(crate) fn app_with(blocks: Vec<Block>, generating: bool) -> App {
     let root = std::env::temp_dir();
     let cfg = Config::default();
     let agent = Arc::new(Agent::new(

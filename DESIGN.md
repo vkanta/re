@@ -405,6 +405,12 @@ is opt-in: each pause sends the typed text and recent conversation to the config
   is bounded by two guards: `[server] first_token_secs` (default 600 s) before the first chunk and
   `[server] stream_idle_secs` (default 300 s) between chunks; sharing one constant made a slow
   prefill look like a dead stream, retried until the turn died.
+- `/continue` re-sends "continue where you stopped" as an ordinary turn; refused with a status-line reason
+  while a turn or compaction is running, or when the session has no history yet. It exists because of the rule
+  below: a failed turn keeps its rounds, so resuming is one word rather than a retyped prompt.
+- Compaction and prompt suggestions (`complete_oneshot`) retry transient failures like any other model call —
+  transport errors *and* HTTP 408/425/429/502/503/504, which a proxy or restarting server returns. A 4xx that
+  describes this request (400 malformed, 401 bad token) stays final: an identical send cannot change it.
 - A failed or cancelled turn keeps what it finished: history rolls back to the last *complete* tool
   round (assistant tool calls plus all their results), never mid-round — so no dangling call is left
   for the server to reject, and the rounds already paid for survive. The note says how many were kept

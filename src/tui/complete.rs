@@ -34,6 +34,7 @@ const INDEX_TTL: Duration = Duration::from_secs(10);
 /// new command must be added here *and* handled there.
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("clear", "clear the screen (conversation stays in context)"),
+    ("continue", "resume after a failed or cancelled turn (keeps finished work)"),
     ("diff", "open the next file-edit diff (ctrl+d)"),
     ("help", "keys and commands (F1)"),
     ("history", "search your past prompts (ctrl+r)"),
@@ -934,7 +935,8 @@ mod tests {
         let (mut c, _t) = comp_with(&[]);
         let mut e = ed("/c");
         c.refresh(&e, false);
-        assert_eq!(values(&c), ["/clear"]);
+        // "/c" matches both; the highlighted one is accepted either way.
+        assert_eq!(values(&c), ["/clear", "/continue"]);
         assert!(
             c.enter_accepts(),
             "a slash popup accepts on Enter without moving the selection"

@@ -115,6 +115,10 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "clear the screen (the conversation stays in context)",
             ),
             (
+                "/continue",
+                "resume after a failed or cancelled turn — finished work is kept",
+            ),
+            (
                 "/login",
                 "GitHub accounts: who is logged in, log in to github.com or a GHE tenant, log out",
             ),

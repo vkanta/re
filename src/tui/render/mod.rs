@@ -27,7 +27,7 @@ mod settings;
 mod sidebar;
 mod status;
 #[cfg(test)]
-mod testkit;
+pub(crate) mod testkit;
 
 use help::draw_help;
 use main_view::draw_main;

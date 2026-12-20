@@ -4,14 +4,11 @@
 //! results (a server rejects that shape), and any failure leaves the original history untouched — a
 //! failed compaction must never lose the conversation.
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
 use super::{Agent, TurnConfig};
-use crate::openai::AssistantTurn;
 
 /// How many recent messages are kept verbatim when compacting (the split then moves
 /// forward to the next user-message boundary so no tool result is orphaned).
@@ -155,19 +152,18 @@ impl Agent {
             json!({ "role": "user", "content": transcript }),
         ];
 
-        let cancel = Arc::new(AtomicBool::new(false)); // compaction is short; not cancellable via Esc
+        // Retried like any other model call: a blip here used to fail the whole compaction and leave the
+        // conversation over budget with no way back but /compact again.
         let llm = crate::lock_unpoisoned(&self.llm).clone();
-        let mut src = llm
-            .chat_stream(&cfg.model, &request_messages, &[], &cfg.params, None)
-            .await?;
-        let mut turn = AssistantTurn::default();
-        loop {
-            match src.next_event(&cancel).await {
-                Ok(Some(ev)) => turn.apply(&ev),
-                Ok(None) => break,
-                Err(e) => bail!("compaction stream failed: {e:#}"),
-            }
-        }
+        let turn = super::turn::complete_oneshot(
+            &llm,
+            &cfg.model,
+            &request_messages,
+            &cfg.params,
+            None,
+            "compaction",
+        )
+        .await?;
         let summary = turn.content.trim();
         if summary.is_empty() {
             bail!("compaction returned an empty summary");

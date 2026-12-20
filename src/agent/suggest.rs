@@ -2,11 +2,10 @@
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::sync::atomic::AtomicBool;
 
 use super::compact::{render_history_for_summary, role_of, truncate_chars};
 use super::Agent;
-use crate::openai::{AssistantTurn, ReasoningEffort, SamplingParams};
+use crate::openai::{ReasoningEffort, SamplingParams};
 
 /// System prompt for the as-you-type prompt continuation request.
 const SUGGEST_PROMPT: &str = "\
@@ -56,14 +55,18 @@ impl Agent {
             top_k: None,
             max_tokens: Some(SUGGEST_MAX_TOKENS),
         };
-        let cancel = AtomicBool::new(false);
-        let llm = self.llm.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut src = llm
-            .chat_stream(model, &messages, &[], &params, Some(ReasoningEffort::None_))
-            .await?;
-        let mut turn = AssistantTurn::default();
-        while let Some(ev) = src.next_event(&cancel).await? {
-            turn.apply(&ev);
-        }
+        // Retried on a transient failure: losing one ghost suggestion to a hiccup is harmless, but the
+        // retry costs nothing when the first attempt would have succeeded anyway.
+        let llm = crate::lock_unpoisoned(&self.llm).clone();
+        let turn = super::turn::complete_oneshot(
+            &llm,
+            model,
+            &messages,
+            &params,
+            Some(ReasoningEffort::None_),
+            "prompt suggestion",
+        )
+        .await?;
         Ok(turn.content)
-    }}
+    }
+}

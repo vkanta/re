@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -18,7 +18,7 @@ use super::events::{AgentEvent, NoteKind};
 use super::messages::{assistant_msg, assistant_msg_with_calls, cap_output, first_line};
 use super::timing::{DecodeSample, is_generated, turn_timing};
 use super::{Agent, TurnConfig};
-use crate::openai::{AssistantTurn, ChunkEvent};
+use crate::openai::{AssistantTurn, ChunkEvent, LlmClient, ReasoningEffort, SamplingParams};
 
 /// Total tries for one model call inside `run_turn` before a transient failure is reported
 /// to the user (1 initial attempt + 2 retries). Bounded so a genuinely dead server surfaces
@@ -48,13 +48,19 @@ fn retry_backoff(attempt: usize) -> Duration {
     Duration::from_secs(1u64 << attempt.saturating_sub(1)).min(RETRY_BACKOFF_MAX)
 }
 
-/// True when a `chat_stream` failure happened at the transport layer — connect refused or
-/// timed out, TLS handshake, send failure — meaning no HTTP answer to this request exists
-/// and an identical retry may succeed. Detection: only transport failures carry a
-/// `reqwest::Error` in their chain; an HTTP status rejection is a plain message built from
-/// the server's deliberate answer, so it never matches and is never retried.
-fn is_transient_transport_error(e: &anyhow::Error) -> bool {
+/// HTTP verdicts worth re-sending: the server or something in front of it was temporarily unable to serve
+/// this request. Everything else (400 malformed, 401 bad token, 404 wrong model) is a decision about *this*
+/// request that an identical retry cannot change.
+const RETRYABLE_STATUSES: &[u16] = &[408, 425, 429, 502, 503, 504];
+
+/// True when the failure was a transport-level one — no HTTP answer to this request exists at all.
+fn is_transport_failure(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<reqwest::Error>())
+}
+
+/// True when the failure is an HTTP verdict that may succeed on a second send (see `RETRYABLE_STATUSES`).
+fn is_retryable_status(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|c| c.downcast_ref::<crate::openai::HttpRejection>()).any(|r| RETRYABLE_STATUSES.contains(&r.code))
 }
 
 /// End a turn: roll the conversation back to its last safe point (the `safe_len` bookkeeping in
@@ -153,6 +159,60 @@ async fn sleep_cancellable(delay: Duration, cancel: &AtomicBool) -> bool {
 
 /// What a finished `run_turn` hands back: conversation, token usage, decode timing.
 type TurnResult = Result<(Vec<Value>, Option<(u64, u64)>, Option<(u64, f64)>)>;
+
+/// Run one short, non-agentic model call to completion, retrying transient failures exactly as the agentic
+/// loop does. Compaction and prompt suggestions are single-shot by nature — there is no tool round to fall
+/// back on — so before this a dropped connection failed the whole compaction (leaving the conversation over
+/// budget) or lost one ghost suggestion.
+pub(super) async fn complete_oneshot(
+    llm: &LlmClient,
+    model: &str,
+    messages: &[Value],
+    params: &SamplingParams,
+    effort: Option<ReasoningEffort>,
+    what: &'static str,
+) -> Result<AssistantTurn> {
+    let cancel = AtomicBool::new(false); // nothing to interrupt these with; they are short by design
+    let mut attempt = 0usize;
+    let mut last;
+    loop {
+        match llm.chat_stream(model, messages, &[], params, effort).await {
+            Ok(mut src) => {
+                let mut turn = AssistantTurn::default();
+                let mut err = None;
+                loop {
+                    match src.next_event(&cancel).await {
+                        Ok(Some(ev)) => turn.apply(&ev),
+                        Ok(None) => break,
+                        Err(e) => {
+                            err = Some(format!("{e:#}"));
+                            break;
+                        }
+                    }
+                }
+                match err {
+                    None => return Ok(turn),
+                    Some(e) => last = e,
+                }
+            }
+            Err(e) => {
+                let retryable = is_transport_failure(&e) || is_retryable_status(&e);
+                if !retryable {
+                    return Err(e); // the server has decided about this request; do not re-send it
+                }
+                last = format!("{e:#}");
+            }
+        }
+
+        attempt += 1;
+        if attempt >= STREAM_MAX_ATTEMPTS {
+            bail!("{what} failed after {attempt} attempts: {last}");
+        }
+        let delay = retry_backoff(attempt);
+        tracing::info!(what, attempt, "stream failed ({last}); retrying in {}s", delay.as_secs());
+        tokio::time::sleep(delay).await;
+    }
+}
 
 /// What one iteration of the turn decided: send that model call again, or the turn is over.
 enum Step {
@@ -466,7 +526,8 @@ impl Agent {
         tx: &UnboundedSender<AgentEvent>,
         cancel: &Arc<AtomicBool>,
     ) -> Step {
-        if !is_transient_transport_error(e) || st.attempt + 1 >= STREAM_MAX_ATTEMPTS {
+        let retryable = is_transport_failure(e) || is_retryable_status(e);
+        if !retryable || st.attempt + 1 >= STREAM_MAX_ATTEMPTS {
             log_call_failure(
                 "connect",
                 st.samples.len() + 1,
@@ -980,10 +1041,18 @@ mod tests {
             Ok(_) => panic!("connecting to port 1 must fail"),
             Err(e) => e,
         };
-        assert!(is_transient_transport_error(&err), "{err:#}");
-        // An HTTP-status rejection is a plain message — never retried.
+        assert!(is_transport_failure(&err), "{err:#}");
+        // A 400 is the server's verdict on this exact request: final, never re-sent.
+        let rejection: anyhow::Error = crate::openai::HttpRejection { code: 400, body: "no".into() }.into();
+        assert!(!is_retryable_status(&rejection), "4xx must not be re-sent");
+        // …while the statuses a proxy or restarting server returns are.
+        for code in [408u16, 425, 429, 502, 503, 504] {
+            let e: anyhow::Error = crate::openai::HttpRejection { code, body: "later".into() }.into();
+            assert!(is_retryable_status(&e), "{code} should be retried");
+        }
+        // A plain message carrying neither a reqwest error nor a typed rejection is not retryable.
         let plain = anyhow::anyhow!("chat request failed: HTTP 400: no");
-        assert!(!is_transient_transport_error(&plain));
+        assert!(!is_transport_failure(&plain) && !is_retryable_status(&plain));
     }
 
     /// Answers with a finished tool-call turn (`search`, which needs no network), then hangs up
@@ -1166,6 +1235,29 @@ mod tests {
         assert_eq!(retry_backoff(2), Duration::from_secs(2));
         assert_eq!(retry_backoff(3), RETRY_BACKOFF_MAX);
         assert_eq!(retry_backoff(9), RETRY_BACKOFF_MAX, "never unbounded");
+    }
+
+    /// Compaction and prompt suggestions go through `complete_oneshot`, which retries exactly what the
+    /// agentic loop retries: a connection that refused once must not fail the whole compaction.
+    #[tokio::test]
+    async fn a_oneshot_call_retries_a_transient_failure() {
+        let (url, conns) = flaky_server(1, "a summary").await;
+        let llm = LlmClient::new(&url, "");
+        let messages = vec![json!({ "role": "user", "content": "summarise" })];
+
+        let turn = complete_oneshot(
+            &llm,
+            "m",
+            &messages,
+            &test_cfg().params,
+            None,
+            "compaction",
+        )
+        .await
+        .expect("the retry should have succeeded");
+
+        assert_eq!(conns.load(Ordering::Relaxed), 2, "one failure + one retry");
+        assert_eq!(turn.content, "a summary");
     }
 
     #[tokio::test]

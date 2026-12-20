@@ -115,9 +115,16 @@ pub(crate) async fn drain_queue(app: &mut App) {
 /// Run `text` as the next turn (or a local slash command). `from_input`: the text came from the
 /// input box, which is cleared once the turn starts. Returns false when nothing could start
 /// (the draft is then left in the input).
-async fn start_turn(app: &mut App, text: String, from_input: bool) -> bool {
+async fn start_turn(app: &mut App, mut text: String, from_input: bool) -> bool {
     if text == "/clear" {
         return clear_screen(app, from_input);
+    }
+    if text == "/continue" {
+        // Rewrite the nudge and fall through: `/continue` is a turn like any other once it is allowed.
+        match continue_target(app) {
+            Some(nudge) => text = nudge.to_string(),
+            None => return false, // the reason is already in the status line
+        }
     }
     let Some(model_id) = resolve_turn_model(app).await else {
         return false;
@@ -127,6 +134,25 @@ async fn start_turn(app: &mut App, text: String, from_input: bool) -> bool {
     begin_generation(app);
     launch_agent_turn(app, model_id, model_text);
     true
+}
+
+/// `/continue`: ask the model to pick up where the last turn stopped. A dropped connection now keeps the
+/// rounds it finished (see `agent::run_turn`), so the conversation is mid-flight rather than lost — this
+/// is the one word that resumes it instead of making the user retype the prompt.
+fn continue_target(app: &mut App) -> Option<&'static str> {
+    if app.generating || app.compact_pending {
+        app.status_msg = Some((
+            "a turn is still running — wait for it (or press Esc) first".into(),
+            MsgKind::Info,
+        ));
+        return None;
+    }
+    if app.history.is_empty() {
+        app.status_msg = Some(("nothing to continue yet".into(), MsgKind::Info));
+        return None;
+    }
+    app.status_msg = None; // a stale note from an earlier attempt would otherwise linger
+    Some("continue where you stopped")
 }
 
 /// `/clear` wipes the visible transcript. The conversation itself stays intact — history and
@@ -270,6 +296,33 @@ fn launch_agent_turn(app: &mut App, model_id: String, model_text: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::render::testkit::app_with;
+
+    /// `/continue` is only meaningful mid-conversation and never while something is running.
+    #[test]
+    fn continue_resumes_only_when_there_is_something_to_resume() {
+        let mut app = app_with(vec![], false);
+        assert_eq!(continue_target(&mut app), None, "a fresh session has nothing to continue");
+        assert!(
+            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("nothing to continue")),
+            "expected a note about having nothing to continue: {:?}",
+            app.status_msg.as_ref().map(|(m, _)| m)
+        );
+
+        // With a conversation and nothing running, it hands back the nudge to send.
+        app.history.push(serde_json::json!({ "role": "user", "content": "hi" }));
+        assert_eq!(continue_target(&mut app), Some("continue where you stopped"));
+        assert!(app.status_msg.is_none());
+
+        // A running turn (or a compaction) must not be interrupted by it.
+        app.generating = true;
+        assert_eq!(continue_target(&mut app), None);
+        assert!(
+            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("still running")),
+            "expected a note about the running turn: {:?}",
+            app.status_msg.as_ref().map(|(m, _)| m)
+        );
+    }
 
     #[test]
     fn queue_full_message_names_the_cap_and_the_rule() {

@@ -525,11 +525,13 @@ impl LlmClient {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            return Err(anyhow!(
-                "chat request failed: HTTP {}: {}",
-                status.as_u16(),
-                snippet(&text)
-            ));
+            // Typed, not just formatted: the agent decides whether this verdict is worth re-sending
+            // (a proxy's 503 is; a 400 for a malformed request never is), and only the code tells them apart.
+            return Err(HttpRejection {
+                code: status.as_u16(),
+                body: snippet(&text),
+            }
+            .into());
         }
 
         Ok(EventSource {
@@ -544,6 +546,16 @@ impl LlmClient {
             end: StreamEnd::Open,
         })
     }
+}
+
+/// A non-success HTTP answer to a chat request. Kept as an error type (not just a message) because the
+/// caller has to decide whether it is final: 429/502/503/504 from a proxy or a restarting server are worth
+/// re-sending, while a 400 describing a bad request will fail identically every time.
+#[derive(Debug, thiserror::Error)]
+#[error("chat request failed: HTTP {code}: {body}")]
+pub struct HttpRejection {
+    pub code: u16,
+    pub body: String,
 }
 
 /// The JSON body of a chat request. Field choices that matter: `stream_options.include_usage` asks for

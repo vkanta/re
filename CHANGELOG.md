@@ -10,6 +10,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`/continue`**: resume after a failed or cancelled turn. Since a failure now keeps the rounds it finished,
+  the conversation is mid-flight rather than lost — this sends "continue where you stopped" instead of making
+  you retype the prompt. Refused (with a reason in the status line) while a turn is running or compaction is
+  in flight, and on an empty session.
 - **Language-server queries as tools**: `lsp_definition`, `lsp_references`, `lsp_hover` and
   `lsp_symbols` let the model ask the server that already runs for diagnostics instead of guessing
   from text — where a symbol is defined, every use of it across the project (with the source line
@@ -77,6 +81,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Compaction and prompt suggestions survive a hiccup**: both are single-shot model calls with no tool round
+  to fall back on, so one dropped stream used to fail the whole compaction (leaving the conversation over
+  budget) or silently lose a ghost suggestion. They now retry transient failures like any other call — and
+  transient *HTTP* verdicts (408/425/429/502/503/504, i.e. a proxy or a restarting server) are retried too,
+  while a 400 or 401 stays final because an identical send cannot change it.
 - **A dropped connection no longer throws away the turn's finished work**: history used to roll back
   to the user message on any failure, so a stream that died on model call #8 discarded every tool
   round before it — including files already written — while the transcript still showed them, leaving
