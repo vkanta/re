@@ -4,7 +4,8 @@
 // source of truth, faster builds, and integration tests exercise exactly this code.
 use re::{config, copilot, llmster, session, tui};
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -418,7 +419,30 @@ fn init_logging() {
 /// Thread-safe append-only log writer; rotates once to `.old` on open when > 2 MB.
 #[derive(Clone)]
 struct LogWriter {
-    file: std::sync::Arc<std::sync::Mutex<std::fs::File>>,
+    sink: Arc<Mutex<Sink>>,
+}
+
+/// Where log lines go, or nowhere at all when the disk refused us. Logging is a diagnostic, never a reason
+/// not to start: an unwritable state dir (or a machine with no writable temp dir) means re runs *without*
+/// logs and says so on stderr, instead of aborting before the terminal exists.
+enum Sink {
+    File(std::fs::File),
+    Unwritable,
+}
+
+impl std::io::Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Sink::File(f) => f.write_all(buf).map(|()| buf.len()),
+            Sink::Unwritable => Ok(buf.len()), // reported as written so tracing does not complain
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Sink::File(f) => f.flush(),
+            Sink::Unwritable => Ok(()),
+        }
+    }
 }
 
 fn open_log(path: PathBuf) -> LogWriter {
@@ -429,35 +453,50 @@ fn open_log(path: PathBuf) -> LogWriter {
     {
         let _ = std::fs::rename(&path, path.with_extension("old"));
     }
-    let f = match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        Ok(f) => f,
+    let fallback = std::env::temp_dir().join("re.log");
+    LogWriter {
+        sink: Arc::new(Mutex::new(open_sink(&path, &fallback))),
+    }
+}
+
+/// The log file at `path`, else the shared temp fallback, else nothing. Both attempts report on stderr —
+/// silently losing every diagnostic is how a bug becomes unreportable.
+fn open_sink(path: &Path, fallback: &Path) -> Sink {
+    let open = |p: &Path| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+    };
+    match open(path) {
+        Ok(f) => Sink::File(f),
         Err(e) => {
             eprintln!("re: cannot open log file {}: {e}", path.display());
-            let fallback = std::env::temp_dir().join("re.log");
-            std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&fallback)
-                .unwrap_or_else(|_| panic!("opening {}", fallback.display()))
+            match open(fallback) {
+                Ok(f) => Sink::File(f),
+                Err(e2) => {
+                    eprintln!(
+                        "re: logging disabled (also failed on {}): {e2}",
+                        fallback.display()
+                    );
+                    Sink::Unwritable
+                }
+            }
         }
-    };
-    LogWriter {
-        file: std::sync::Arc::new(std::sync::Mutex::new(f)),
     }
 }
 
 impl std::io::Write for LogWriter {
+    /// A poisoned lock means some thread panicked *inside* a log write — not that the file is damaged.
+    /// Recovering keeps diagnostics alive; propagating the panic would silence the log exactly when it is
+    /// most needed, and can re-enter from the panic path itself.
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut g = self.file.lock().expect("log mutex poisoned");
+        let mut g = self.sink.lock().unwrap_or_else(|e| e.into_inner());
         g.write_all(buf)?;
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        let mut g = self.file.lock().expect("log mutex poisoned");
+        let mut g = self.sink.lock().unwrap_or_else(|e| e.into_inner());
         g.flush()
     }
 }
@@ -491,4 +530,80 @@ fn upgrade_config(path: &std::path::Path) -> Result<()> {
     config::Config::save(path, &cfg).with_context(|| format!("writing {}", path.display()))?;
     println!("saved — remove any added tool you don't want enabled");
     Ok(())
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("re-test-log-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A panic inside a log write poisons the mutex. Every later diagnostic must still land: losing the log
+    /// at exactly the moment something went wrong is how a bug becomes unreportable, and the panic path can
+    /// itself log — so re-panicking here could recurse.
+    #[test]
+    fn logging_survives_a_poisoned_lock() {
+        let dir = temp("poison");
+        let path = dir.join("re.log");
+        let mut writer = open_log(path.clone());
+
+        // Clone the writer: `clone` shares the same `Arc<Mutex<..>>`, so panicking under *this* handle's lock
+        // poisons the very mutex `writer` will next use. Poisoning is per-mutex — locking a fresh one proves
+        // nothing, which is how this test was first written and passed for the wrong reason.
+        let sibling = writer.clone();
+        std::thread::spawn(move || {
+            let _g = sibling.sink.lock().unwrap();
+            panic!("simulated failure inside a log write");
+        })
+        .join()
+        .ok();
+
+        writer
+            .write_all(b"still logging\n")
+            .expect("logging must not fail after poisoning");
+        writer.flush().unwrap();
+        let logged = std::fs::read_to_string(&path).unwrap();
+        assert!(logged.contains("still logging"), "got {logged:?}");
+    }
+
+    /// Neither the state dir nor the temp fallback is writable: re must start anyway, with logging off and a
+    /// note on stderr — not abort before the terminal exists.
+    #[test]
+    fn an_unwritable_log_disables_logging_instead_of_panicking() {
+        // /dev/null cannot be a directory, so both opens fail with ENOTDIR regardless of permissions or uid.
+        let sink = open_sink(
+            Path::new("/dev/null/re.log"),
+            Path::new("/dev/null/also-re.log"),
+        );
+        assert!(matches!(sink, Sink::Unwritable));
+
+        let mut writer = LogWriter {
+            sink: Arc::new(Mutex::new(sink)),
+        };
+        // `write_all` returns (), so the sink's own contract is what matters: it accepts the bytes.
+        writer.write_all(b"dropped\n").unwrap();
+        writer.flush().unwrap();
+    }
+
+    /// The happy path still writes, and rotation moves an oversized file aside rather than appending forever.
+    #[test]
+    fn a_writable_log_is_written_and_rotated() {
+        let dir = temp("write");
+        let path = dir.join("re.log");
+        std::fs::write(&path, "x".repeat(2_000_001)).unwrap();
+
+        let mut writer = open_log(path.clone());
+        writer.write_all(b"after rotation\n").unwrap();
+        assert!(
+            dir.join("re.old").exists(),
+            "the oversized file was rotated aside"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after rotation\n");
+    }
 }

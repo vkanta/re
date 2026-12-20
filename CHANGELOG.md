@@ -8,6 +8,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Logging can no longer take the app down with it.** Two failure modes on the diagnostic path: a panic inside
+  any log write poisoned its mutex, so every *later* log line panicked too — silencing diagnostics at exactly
+  the moment they were needed, and reachable again from the panic path itself; and an unwritable state dir fell
+  back to the temp dir with `panic!` if that failed as well, aborting startup before a terminal existed. The
+  mutex is now recovered from poisoning (the file is fine; only the holder misbehaved) and an unwritable log
+  degrades to no logging plus one stderr note. Covered by tests in the binary crate, which had none: poisoned
+  lock, unwritable destination, and rotation of an oversized file.
 - **Session tests**: `src/tui/sessions.rs` had none, and it holds every destructive path in the app — `d` to
   delete a conversation, resuming over the one on screen, and the lazy file creation behind both. Seven tests now
   drive them through real session files: delete needs a second press *on the same row* (moving disarms), the
