@@ -302,6 +302,27 @@ is `[summary-user, ack-assistant] ++ tail`. Success replaces `app.history` and p
 the normal shrink-rewrite sync; failure keeps the conversation untouched, notes the error,
 and retries at the next boundary. Prompts typed while a compaction is in flight are queued like those typed during a turn.
 
+Compaction runs on `[agent].compact_model` when one is configured (see "Model roles" below), so summarising
+need not use the model you converse in.
+
+## Model roles
+
+Three jobs are cheap enough to run on a different model than the conversation: `scout_model` (read-only
+research subagents), `compact_model` (the summarizer above) and `suggest_model` (as-you-type continuation,
+which fires after a typing pause). All default to the selected model.
+
+Resolution is one rule (`models::role_model`) with three outcomes for a configured name: used as-is when some
+provider lists it — by id *or* display name, matching what `[model].name` accepts; refused in favour of the
+selected model when it is listed but cannot serve `/chat/completions`; and refused likewise when no listing
+contains it. With nothing discovered from either provider there is no basis to contradict the user, so the
+name goes out as configured — guessing wrong costs one failed request, which beats second-guessing a config
+that may be valid on a server we simply could not read.
+
+Where the fallback is *reported* differs by how often the job runs: compaction says so in the transcript (rare
+enough to be news), suggestions do not (a note per keystroke would be noise, and the log carries it). Startup
+checks all three keys at once — including `scout_model`, which subagents take verbatim at wiring time and so
+would otherwise fail every `task` call with an opaque API error.
+
 ## TUI state machine
 
 ```mermaid

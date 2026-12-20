@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Model roles**: `[agent].compact_model` (summarising when compaction fires) and `[agent].suggest_model`
+  (as-you-type continuation) join the existing `scout_model`, each defaulting to the selected model — cheap
+  jobs need not use the model you converse in. A configured name no provider can serve falls back to the
+  selected model rather than failing the job, and is reported once at startup (`unusable_role_models`) so a
+  stale key surfaces before it turns into a failed compaction or an opaque `task` error.
+
 ## [0.9.0] - 2026-12-20
 
 ### Added

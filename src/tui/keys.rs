@@ -623,9 +623,13 @@ pub(crate) fn schedule_model_suggestion(app: &mut App) {
 /// The pause ended with the input unchanged: ask the model in the background. Errors are
 /// dropped — a missing suggestion is not worth interrupting typing for.
 pub(crate) fn request_model_suggestion(app: &mut App) {
-    let Some(model) = app.active_model.clone() else {
-        return;
+    let Some(active) = app.active_model.as_deref() else {
+        return; // nothing selected yet, so there is no model to ask
     };
+    // `[agent].suggest_model` when it can be had, else the selected model. Deliberately silent about a
+    // fallback: this fires after every typing pause and a note per keystroke would be noise — the log
+    // carries it instead (see `role_model`).
+    let model = super::models::role_model(&app.cfg.agent.suggest_model, &app.models, active).id;
     let typed = app.input.text();
     let tail = app.history[app.history.len().saturating_sub(8)..].to_vec();
     let agent = app.agent.clone();

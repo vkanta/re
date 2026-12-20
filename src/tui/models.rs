@@ -265,6 +265,80 @@ fn budget_from(cfg_max_tokens: Option<u32>, models: &[ModelInfo], active_id: Opt
         .unwrap_or(0)
 }
 
+// ---------------------------------------------------------------------------
+// Model roles: which model does which job
+// ---------------------------------------------------------------------------
+
+/// Which model a *role* should use, and what to tell the user when it could not be had. Roles exist
+/// because not every job needs the model you converse in: summarising a conversation and completing a
+/// half-typed prompt are cheap work that a smaller model does fine.
+#[derive(Debug)]
+pub(crate) struct RoleModel {
+    pub id: String,
+    /// Why the configured name could not be used — shown to the user only where a job is rare enough
+    /// for it to be news rather than noise (compaction), never for per-keystroke work (suggestions).
+    pub warning: Option<String>,
+}
+
+/// Resolve one role's configured model against what the providers actually offer, falling back to
+/// `fallback` when it cannot be used. The name may be an id or a display name — the same two spellings
+/// [`ServerClient::resolve_model`] accepts, so what works in `[model].name` works here too.
+///
+/// Three ways a configured role model is *not* usable, each with its own answer:
+/// - listed but cannot serve `/chat/completions` (Copilot completion-only models): using it would 400
+///   mid-job, so fall back and say why;
+/// - not in any listing at all: a stale config or an unloaded model — fall back and say so;
+/// - nothing discovered yet (no listing from either provider): there is no basis to contradict the user,
+///   so the name goes out as configured. Guessing wrong here costs one failed request, which is cheaper
+///   than second-guessing a config that may be perfectly valid on a server we simply could not read.
+pub(crate) fn role_model(configured: &str, models: &[ModelInfo], fallback: &str) -> RoleModel {
+    let configured = configured.trim();
+    if configured.is_empty() {
+        return RoleModel { id: fallback.to_string(), warning: None };
+    }
+    if models.is_empty() {
+        return RoleModel { id: configured.to_string(), warning: None };
+    }
+    match models.iter().find(|m| m.id == configured || m.display_name == configured) {
+        Some(m) if !m.via_copilot || m.chat_completions => RoleModel {
+            id: m.id.clone(),
+            warning: None,
+        },
+        Some(_) => RoleModel {
+            id: fallback.to_string(),
+            warning: Some(format!(
+                "`{configured}` cannot serve chat completions — using `{fallback}` for this job"
+            )),
+        },
+        None => RoleModel {
+            id: fallback.to_string(),
+            warning: Some(format!("no provider offers `{configured}` — using `{fallback}`")),
+        },
+    }
+}
+
+/// Configured role models no provider can serve today, as one line each — reported once at startup rather
+/// than discovered mid-job. `scout_model` belongs here even though only compaction and suggestions resolve
+/// their model at use time: subagents are wired once at startup, so a bad name there fails every `task` call
+/// with an opaque API error instead of saying what is wrong.
+pub(crate) fn unusable_role_models(app: &App) -> Vec<String> {
+    let fallback = app.active_model.as_deref().unwrap_or_default();
+    let configured = [
+        ("[agent].scout_model", app.cfg.agent.scout_model.as_str()),
+        ("[agent].compact_model", app.cfg.agent.compact_model.as_str()),
+        ("[agent].suggest_model", app.cfg.agent.suggest_model.as_str()),
+    ];
+    configured
+        .into_iter()
+        .filter(|(_, name)| !name.trim().is_empty())
+        .filter_map(|(key, name)| {
+            role_model(name, &app.models, fallback)
+                .warning
+                .map(|w| format!("{key}: {w}"))
+        })
+        .collect()
+}
+
 /// Merge freshly fetched model info into the picker list in place: an entry for the same id is
 /// replaced (so a reloaded LM Studio instance's new `context_length`, or a Copilot capabilities
 /// update, lands immediately), an unknown one is appended. Local entries keep their position —
@@ -395,8 +469,18 @@ fn spawn_compaction_task(app: &mut App) {
     let hist_for_task = app.history.clone();
     let tx = app.agent_tx.clone();
     let agent = app.agent.clone();
+    // `[agent].compact_model` when it can be had, else the selected model. A warning goes to the
+    // transcript: compaction is rare enough that "your configured summariser was not used" is news.
+    let role = role_model(
+        &app.cfg.agent.compact_model,
+        &app.models,
+        app.active_model.as_deref().unwrap_or_default(),
+    );
+    if let Some(w) = &role.warning {
+        app.transcript.push(Block::Note(NoteKind::Info, w.clone()));
+    }
     let cfg_snapshot = TurnConfig {
-        model: app.active_model.clone().unwrap_or_default(),
+        model: role.id,
         params: SamplingParams {
             temperature: app.cfg.model.temperature,
             top_p: app.cfg.model.top_p,
@@ -436,6 +520,78 @@ mod tests {
             via_copilot,
             chat_completions: true,
         }
+    }
+
+    /// The startup check: name every configured role model that cannot be served, and stay quiet about the
+    /// ones that can. Silence matters as much as the warning — a healthy config must add no noise at launch.
+    #[test]
+    fn unusable_role_models_reports_only_what_no_provider_can_serve() {
+        let mut app = super::super::render::testkit::app_with(vec![], false);
+        app.models = vec![mi("qwen4", false, Some(262_144)), mi("gpt-4o", true, None)];
+        app.active_model = Some("qwen4".into());
+
+        assert!(unusable_role_models(&app).is_empty(), "defaults are all unset");
+
+        app.cfg.agent.scout_model = "tiny-scout".into(); // not offered anywhere
+        app.cfg.agent.compact_model = "gpt-4o".into(); // fine
+        let warns = unusable_role_models(&app);
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].starts_with("[agent].scout_model:"), "{warns:?}");
+
+        // A Copilot model that cannot serve chat completions is unusable too, not just an unknown name.
+        let mut completion_only = mi("copilot-only", true, None);
+        completion_only.chat_completions = false;
+        app.models.push(completion_only);
+        app.cfg.agent.suggest_model = "copilot-only".into();
+        let warns = unusable_role_models(&app);
+        assert_eq!(warns.len(), 2, "{warns:?}");
+        assert!(warns.iter().any(|w| w.contains("chat completions")), "{warns:?}");
+    }
+
+    /// Roles exist so cheap jobs need not use the model you converse in — but only when a provider can
+    /// actually serve the name. Each way it cannot has its own answer, and none of them may fail the job.
+    #[test]
+    fn a_role_model_falls_back_when_the_configured_one_cannot_be_used() {
+        let mut local = mi("qwen4", false, Some(262_144));
+        let copilot_ok = mi("gpt-4o", true, Some(128_000));
+        let mut completion_only = mi("copilot-completion-only", true, None);
+        completion_only.chat_completions = false; // listed, but re's wire cannot drive it
+        local.display_name = "Qwen 4 30B".into();
+
+        // Unset: the selected model, silently. This is the default for every role today.
+        let r = role_model("", &[local.clone(), copilot_ok.clone()], "qwen4");
+        assert_eq!(r.id, "qwen4");
+        assert!(r.warning.is_none());
+
+        // Configured and offered → used as-is (by id or by the display name the picker shows).
+        for name in ["gpt-4o", "Qwen 4 30B"] {
+            let r = role_model(name, &[local.clone(), copilot_ok.clone()], "qwen4");
+            assert_eq!(r.id, if name == "Qwen 4 30B" { "qwen4" } else { "gpt-4o" }, "{name}");
+            assert!(r.warning.is_none(), "{name}: {r:?}");
+        }
+
+        // Listed but cannot serve chat completions → fall back and say why, rather than 400 mid-job.
+        let r = role_model("copilot-completion-only", &[local.clone(), completion_only], "qwen4");
+        assert_eq!(r.id, "qwen4");
+        assert!(
+            r.warning.as_deref().is_some_and(|w| w.contains("chat completions")),
+            "{:?}",
+            r.warning
+        );
+
+        // Not offered by anyone → fall back and say so (a stale config or an unloaded model).
+        let r = role_model("no-such-model", &[local.clone()], "qwen4");
+        assert_eq!(r.id, "qwen4");
+        assert!(
+            r.warning.as_deref().is_some_and(|w| w.contains("no provider offers")),
+            "{:?}",
+            r.warning
+        );
+
+        // Nothing discovered at all: no basis to contradict the user, so the name is sent as configured.
+        let r = role_model("gpt-4o", &[], "qwen4");
+        assert_eq!(r.id, "gpt-4o");
+        assert!(r.warning.is_none(), "an empty listing must not produce a warning: {r:?}");
     }
 
     #[test]

@@ -332,6 +332,14 @@ pub struct AgentConfig {
     /// Model for read-only scouts ("" = same model as the parent). Workers always use the
     /// parent model — they may edit files and need full capability.
     pub scout_model: String,
+    /// Model used to summarize the conversation when compaction fires ("" = the selected model).
+    /// Summarising is cheap work that does not need the model you converse in. A name no provider
+    /// offers falls back to the selected model rather than failing the compaction.
+    pub compact_model: String,
+    /// Model for as-you-type prompt continuation ("" = the selected model). This one runs on a typing
+    /// pause, so it wants something small and fast; an unknown name silently uses the selected model —
+    /// a warning per keystroke would be noise.
+    pub suggest_model: String,
 }
 
 impl Default for AgentConfig {
@@ -353,6 +361,8 @@ impl Default for AgentConfig {
             subagents: true,
             max_parallel: 2,
             scout_model: String::new(),
+            compact_model: String::new(),
+            suggest_model: String::new(),
         }
     }
 }

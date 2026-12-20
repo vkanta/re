@@ -347,6 +347,11 @@ fn startup_notes(
             ),
         ));
     }
+    // A role model no provider offers is worth saying once here: it would otherwise surface as a failed
+    // compaction or an opaque API error from every `task` call.
+    for warn in crate::tui::models::unusable_role_models(app) {
+        app.transcript.push(Block::Note(NoteKind::Info, warn));
+    }
     if let Some(s) = &app.session {
         app.transcript.push(Block::Note(
             NoteKind::Info,

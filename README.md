@@ -185,6 +185,18 @@ into a second full transcript sitting in context — only the verdict comes back
 A subagent run is capped at 5 minutes wall-clock and is cancelled along with the rest of
 the turn if you press Esc. Disable the tool entirely with `[agent].subagents = false`.
 
+### Model roles
+
+Not every job needs the model you converse in, so three of them can be pointed elsewhere: `scout_model`
+(read-only research), `compact_model` (summarising when context compaction fires) and `suggest_model` (the
+as-you-type continuation, which runs on a typing pause and wants something small). Each defaults to the
+selected model.
+
+A configured name that no provider can serve falls back to the selected model instead of failing the job —
+an unknown id, or a Copilot model that cannot serve `/chat/completions`. You are told once at startup which
+role models could not be used (and again when it happens during compaction); for suggestions the fallback is
+silent, since a note after every typing pause would be noise.
+
 
 
 Put rules that belong to a repository in an `AGENTS.md` at the directory you launch `re` from:
@@ -549,6 +561,8 @@ allow_tools = ["search", "read", "write", "edit",
 max_parallel = 2       # most subagents one `task` call may spawn at once (hard cap 8); also
                         # editable from the in-app Settings page (ctrl+s)
 # scout_model = ""      # model for read-only `scout` subagents; "" = same as the parent
+# compact_model = ""    # model that summarizes the conversation when compaction fires; "" = selected
+# suggest_model = ""    # model for as-you-type prompt continuation (wants something small/fast)
 
 # [[mcp]]                        # see MCP section above
 
