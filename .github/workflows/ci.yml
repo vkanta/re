@@ -28,9 +28,14 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+
+      # Formatting first: it is the cheapest check here, and a diff that large would otherwise bury
+      # whatever the rest of the run found.
+      - name: Format (cargo fmt --check)
+        run: cargo fmt --all --check
 
       # The suite is fast (~10 s) and needs no server or language server: everything that does is
       # #[ignore]d and runs in the `live` job below.

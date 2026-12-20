@@ -1,0 +1,6 @@
+# Commits whose changes should be skipped by `git blame` — the tree-wide reformat, which would otherwise
+# attribute every line it touched to one style commit. Enable locally with:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub honours this file automatically once the repo setting points at it.
+
+b0833ed521772fbf0bb1ab1b13484836665a5419

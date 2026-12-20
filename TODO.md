@@ -245,8 +245,9 @@ is interrupted.
       that unit tests cannot reach. Needs a pty dependency (`portable_pty`) plus a scripted fake OpenAI
       server; screen assertions would cover streaming render, tool rows, diff viewer, `/clear`, session
       resume and the locked-session check.
-- [ ] `cargo fmt`: the repo is not rustfmt-clean, so CI cannot gate on it yet. A one-off
-      `cargo fmt` + review commit would unlock that check (and end the "don't run fmt" habit).
+- [x] ~~`cargo fmt`: the repo is not rustfmt-clean~~ — done 2026-12-20: tree reformatted in its own commit
+      (`b0833ed`, listed in `.git-blame-ignore-revs`) and CI now runs `cargo fmt --all --check` before tests.
+      The habit is over: an unformatted commit fails the build instead of drifting.
 
 ---
 
