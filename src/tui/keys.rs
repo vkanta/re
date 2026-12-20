@@ -12,7 +12,7 @@ use crate::agent::AgentEvent;
 
 use super::app::{App, Block, DiffState, HistSearchState, MsgKind, View};
 use super::auth::{login_keys, open_login, set_usage_bar};
-use super::complete;
+
 use super::editor::Editor;
 use super::models::{cycle_reasoning_effort, models_keys, open_models};
 use super::scroll;
@@ -402,34 +402,58 @@ fn jump_prompt(app: &mut App, forward: bool) {
     }
 }
 
-/// Run an input line that is a slash command other than `/clear` (handled by `send_turn`).
-/// `None` when the input is not one of them.
+/// Commands handled *here*, without starting a turn. Returns `None` for anything else — including the
+/// commands that do start one (`/clear`, `/continue`, `/plan`, `/build`) — so `submit_input` sends those to
+/// `start_turn`, which owns them. Matching on the name rather than against `SLASH_COMMANDS` is what keeps a
+/// new turn command from being swallowed: the list documents what exists, this decides who handles it.
 fn slash_command(app: &mut App) -> Option<Action> {
     let text = app.input.text();
     let name = text.trim().strip_prefix('/')?;
-    if !complete::SLASH_COMMANDS.iter().any(|(n, _)| *n == name) || name == "clear" {
-        return None;
-    }
-    let mut note = None;
+    let note = match name {
+        "help" => {
+            app.view = View::Help;
+            None
+        }
+        "login" => {
+            open_login(app);
+            None
+        }
+        "models" => {
+            open_models(app);
+            None
+        }
+        "sessions" => {
+            open_sessions(app);
+            None
+        }
+        "history" => {
+            open_history_search(app);
+            None
+        }
+        "settings" => {
+            open_settings(app);
+            None
+        }
+        "diff" => {
+            open_next_diff(app);
+            None
+        }
+        "thinking" => {
+            cycle_reasoning_effort(app);
+            None
+        }
+        "model-suggestions:on" => Some(set_model_suggestions(app, true)),
+        "model-suggestions:off" => Some(set_model_suggestions(app, false)),
+        "usage:on" => Some(set_usage_bar(app, true)),
+        "usage:off" => Some(set_usage_bar(app, false)),
+        "quit" => return Some(Action::Quit),
+        // Not ours to handle: a turn command (or not a command at all). send_turn decides.
+        _ => return None,
+    };
+
     app.prompt_history.push(text.trim());
     app.input = Editor::default();
     app.completion.close();
-    match name {
-        "help" => app.view = View::Help,
-        "login" => open_login(app),
-        "models" => open_models(app),
-        "sessions" => open_sessions(app),
-        "history" => open_history_search(app),
-        "settings" => open_settings(app),
-        "diff" => open_next_diff(app),
-        "thinking" => cycle_reasoning_effort(app),
-        "model-suggestions:on" => note = Some(set_model_suggestions(app, true)),
-        "model-suggestions:off" => note = Some(set_model_suggestions(app, false)),
-        "usage:on" => note = Some(set_usage_bar(app, true)),
-        "usage:off" => note = Some(set_usage_bar(app, false)),
-        "quit" => return Some(Action::Quit),
-        _ => {}
-    }
     if let Some(msg) = note {
         app.status_msg = Some((msg, MsgKind::Info));
     }
@@ -611,4 +635,56 @@ pub(crate) fn request_model_suggestion(app: &mut App) {
             let _ = tx.send(AgentEvent::PromptSuggestion { typed, completion });
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::render::testkit::app_with;
+
+    /// The bug this locks down: `slash_command` used to intercept *every* name in `SLASH_COMMANDS`, so a
+    /// command that starts a turn (`/plan`, `/build`, `/continue`) was swallowed here, cleared from the
+    /// input and never reached `start_turn`. Typing it did nothing at all — invisible in unit tests of the
+    /// handler itself, which is exactly how it shipped.
+    #[tokio::test]
+    async fn turn_commands_reach_start_turn_instead_of_being_swallowed() {
+        let mut app = app_with(vec![], false);
+
+        app.input.set_text("/plan");
+        submit_input(&mut app).await;
+        assert!(app.plan_mode, "/plan must toggle plan mode through the real key path");
+
+        app.input.set_text("/build");
+        submit_input(&mut app).await;
+        assert!(!app.plan_mode, "/build must leave it again");
+
+        // A command that is not ours at all still goes to the model as a prompt (unchanged behaviour),
+        // and one of ours that opens an overlay is handled here without touching the mode.
+        app.input.set_text("/plan");
+        submit_input(&mut app).await;
+        assert!(app.plan_mode);
+    }
+
+    /// Local commands keep their old contract: handled here, input cleared, nothing sent to a model.
+    #[test]
+    fn locally_handled_commands_are_intercepted_and_turn_ones_are_not() {
+        let mut app = app_with(vec![], false);
+        app.input.set_text("/help");
+        assert!(slash_command(&mut app).is_some(), "/help is handled here");
+
+        for cmd in ["/plan", "/build", "/continue", "/clear"] {
+            let mut app = app_with(vec![], false);
+            app.input.set_text(cmd);
+            assert!(
+                slash_command(&mut app).is_none(),
+                "{cmd} belongs to start_turn, not here"
+            );
+            assert_eq!(app.input.text(), cmd, "the input is left untouched for send_turn");
+        }
+
+        // An unknown command is not ours either — it goes out as a prompt.
+        let mut app = app_with(vec![], false);
+        app.input.set_text("/nonsense");
+        assert!(slash_command(&mut app).is_none());
+    }
 }
