@@ -395,6 +395,82 @@ mod tests {
         );
     }
 
+    /// An `App` whose prompt history lives in memory only. `History::push` appends to the real state file, so
+    /// a test that reached it would write into the developer's actual prompt history — and `load` rewrites the
+    /// file when it has grown past twice its cap. Nothing here should touch `~/.local/state`.
+    fn harness() -> App {
+        let mut app = app_with(vec![], false);
+        app.prompt_history = crate::tui::history::History::load(None);
+        app
+    }
+
+    /// The queue is the promise that typing ahead during a turn is not lost. It must hold while the app is busy
+    /// and run the moment it is free — one prompt at a time, never two turns at once.
+    #[tokio::test]
+    async fn queued_prompts_wait_for_the_app_to_be_free() {
+        let mut app = harness();
+        app.queue.push("/plan".into()).unwrap();
+
+        // A turn in flight: the queue holds, and nothing runs.
+        app.generating = true;
+        drain_queue(&mut app).await;
+        assert_eq!(app.queue.len(), 1, "the prompt is still waiting");
+        assert!(!app.plan_mode, "and did not run");
+
+        // Free again: it runs exactly once.
+        app.generating = false;
+        drain_queue(&mut app).await;
+        assert!(app.plan_mode, "the queued prompt ran");
+        assert_eq!(app.queue.len(), 0);
+    }
+
+    /// A compaction owns the conversation too (it swaps the history), so the queue waits for that as well —
+    /// starting a turn against a history mid-replacement would send a half-built conversation.
+    #[tokio::test]
+    async fn an_in_flight_compaction_holds_the_queue() {
+        let mut app = harness();
+        app.queue.push("/plan".into()).unwrap();
+        app.compact_pending = true;
+
+        drain_queue(&mut app).await;
+        assert_eq!(app.queue.len(), 1);
+        assert!(!app.plan_mode);
+    }
+
+    /// When a queued prompt cannot start, the rest are dropped rather than left to run against a conversation
+    /// that never began — but every one of them lands in session history, so ↑ brings them back instead of
+    /// losing typing silently. That recall is the whole point of dropping them.
+    #[tokio::test]
+    async fn a_prompt_that_cannot_start_discards_the_rest_but_keeps_them_recalled() {
+        let mut app = harness();
+        // `/continue` with an empty conversation cannot start; anything behind it is collateral.
+        app.queue.push("/continue".into()).unwrap();
+        app.queue.push("the prompt after it".into()).unwrap();
+
+        drain_queue(&mut app).await;
+
+        assert_eq!(app.queue.len(), 0, "nothing is left stranded in the queue");
+        let status = app
+            .status_msg
+            .as_ref()
+            .map(|(m, _)| m.clone())
+            .unwrap_or_default();
+        assert!(
+            status.contains("1 more queued prompt discarded"),
+            "{status}"
+        );
+        // Walked back the way ↑ actually walks it: `prompts()` deliberately excludes session-only entries, so
+        // asserting through it would have tested the wrong door.
+        let mut recalled = Vec::new();
+        while let Some(t) = app.prompt_history.prev("") {
+            recalled.push(t.to_string());
+        }
+        assert!(
+            recalled.iter().any(|t| t == "the prompt after it"),
+            "dropped prompts must come back on ↑, got {recalled:?}"
+        );
+    }
+
     #[test]
     fn queue_full_message_names_the_cap_and_the_rule() {
         let m = queue_full_message();

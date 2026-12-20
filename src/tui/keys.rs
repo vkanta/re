@@ -229,6 +229,9 @@ async fn main_plain_keys(app: &mut App, k: KeyEvent, ctrl: bool) -> Result<Actio
     Ok(Action::Continue)
 }
 
+/// Stop the running turn and drop everything queued behind it. Both cancel keys go through here so they cannot
+/// drift: a cancelled turn leaves the conversation mid-flight, and prompts typed for *that* conversation must
+/// not fire against whatever comes next — but they do land in session history, so ↑ brings them back.
 fn cancel_turn_if_generating(app: &mut App) {
     if app.generating {
         app.cancel.store(true, Ordering::Relaxed);
@@ -359,9 +362,7 @@ fn history_next(app: &mut App) -> bool {
 /// within two seconds quits.
 fn ctrl_c(app: &mut App) -> Action {
     if app.generating {
-        app.cancel.store(true, Ordering::Relaxed);
-        let n = discard_queue(app);
-        app.status_msg = Some((cancelling_message(n), MsgKind::Info));
+        cancel_turn_if_generating(app);
     } else if !app.input.is_empty() {
         let t = app.input.text();
         app.prompt_history.push_session(&t);
@@ -645,6 +646,50 @@ pub(crate) fn request_model_suggestion(app: &mut App) {
             let _ = tx.send(AgentEvent::PromptSuggestion { typed, completion });
         }
     }));
+}
+
+/// Cancelling must not leave prompts queued for a conversation that is no longer running — and must not
+/// lose the typing either: everything dropped goes into session history for ↑. Both cancel keys share this
+/// path now, so one test covers esc and ctrl+c.
+#[test]
+fn cancelling_drops_queued_prompts_but_keeps_them_recalled() {
+    let mut app = crate::tui::render::testkit::app_with(vec![], false);
+    app.prompt_history = crate::tui::history::History::load(None); // never touch the real history file
+    app.generating = true;
+    app.queue.push("first queued".into()).unwrap();
+    app.queue.push("second queued".into()).unwrap();
+
+    cancel_turn_if_generating(&mut app);
+
+    assert!(
+        app.cancel.load(Ordering::Relaxed),
+        "the turn was asked to stop"
+    );
+    assert_eq!(
+        app.queue.len(),
+        0,
+        "nothing is left running behind the cancelled turn"
+    );
+    let status = app
+        .status_msg
+        .as_ref()
+        .map(|(m, _)| m.clone())
+        .unwrap_or_default();
+    assert!(status.contains("2 queued prompts discarded"), "{status}");
+
+    let mut recalled = Vec::new();
+    while let Some(t) = app.prompt_history.prev("") {
+        recalled.push(t.to_string());
+    }
+    assert_eq!(recalled.len(), 2, "both come back on ↑, got {recalled:?}");
+
+    // Nothing running: the same key clears a draft instead of claiming to cancel.
+    let mut idle = crate::tui::render::testkit::app_with(vec![], false);
+    cancel_turn_if_generating(&mut idle);
+    assert!(
+        !idle.cancel.load(Ordering::Relaxed),
+        "an idle app is not told it cancelled something"
+    );
 }
 
 #[cfg(test)]

@@ -8,6 +8,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The event loop's queueing rules are now tested** — headlessly, with no PTY and no dependency. Queued prompts
+  hold while a turn *or* a compaction is in flight and run when the app is free; a prompt that cannot start drops
+  everything behind it into ↑ recall rather than losing the typing or firing it against the wrong conversation;
+  cancelling does the same and stops the turn. Both cancel keys shared four identical lines, which are now one
+  helper, so esc and ctrl+c cannot drift apart again.
 - **Logging can no longer take the app down with it.** Two failure modes on the diagnostic path: a panic inside
   any log write poisoned its mutex, so every *later* log line panicked too — silencing diagnostics at exactly
   the moment they were needed, and reachable again from the panic path itself; and an unwritable state dir fell
