@@ -254,6 +254,62 @@ is interrupted.
 
 ---
 
+# Proposal — subagent isolation & merge-back semantics (draft, 2026-12-20)
+
+Not implemented; written down because the merge-back question decides whether worktrees are worth building at
+all. Facts below were read out of the code, not assumed.
+
+## What actually happens today
+
+- `worker` subagents get the parent's full tool set and run against `Registry::new(self.root)` — **the same
+  working tree as the parent**. With `max_parallel` defaulting to 2, two workers can write the same file at once
+  with no boundary between them.
+- `scout` subagents are read-only by construction (`SCOUT_TOOLS`: search, read, lsp queries, web — no writes, no
+  shell), so they are not part of this problem and must stay parallel: they are the cheap fan-out.
+- `bash` runs with `current_dir(root)`, but file tools resolve relative paths against root while passing
+  **absolute paths through unchanged** (`tools::resolve`). There is no confinement and no approval gate beyond
+  `agent.allow_tools` and plan mode. re never invokes git anywhere today.
+
+## The crux: what baseline does an isolated worker see?
+
+A worktree is cut from a commit. Trees are usually *dirty* when you delegate. So isolation means either:
+
+- cutting from HEAD, so the worker edits files as they were before your uncommitted changes — and merge-back then
+  collides with work you never committed; or
+- snapshotting the dirty state in (copy or `git stash create` + apply), which turns "isolation" into a snapshot
+  mechanism with its own failure modes.
+
+Either answer is defensible, but it has to be chosen deliberately: it decides what merge-back is merging *with*.
+
+## Merge-back options
+
+1. **Branch per task, you merge.** Each worker gets `re/task/<n>`; on finish re reports the branch and a diffstat
+   and touches nothing. Honest and needs no merge engine, but merging N branches by hand is work, especially for
+   tasks that touch adjacent files.
+2. **Auto-merge clean paths, quarantine conflicts.** Three-way merge per path; conflicting paths stay in the
+   worktree and are reported with instructions. Best effort-to-effort ratio, needs git plumbing (which re does
+   not have yet) and a story for non-git directories.
+3. **Patch hand-off.** Workers produce patches; the parent applies them serially at the end, surfacing rejected
+   hunks. Easiest to reason about, but rejected hunks are unpleasant to resolve inside a TUI.
+
+## Recommendation
+
+- **Now, cheap and dependency-free: stop running workers in parallel.** Keep scouts parallel (read-only), run
+  `worker` tasks one at a time. That removes concurrent-write conflicts entirely — the actual harm — without git,
+  worktrees or merge semantics. It costs throughput only for people who delegate multiple *writing* agents at once.
+- **Then, if parallel workers earn their keep: option 1 first.** Report-only merge-back tells us whether conflicts
+  are real before building a merge engine; option 2 can follow with evidence rather than speculation.
+
+## Decisions needed before any of this is built
+
+1. Is isolation for **conflict avoidance** between trusted agents, or a **safety boundary**? Worktrees only serve
+   the first — absolute-path writes and `bash` escape them entirely.
+2. Should file tools be confined to `root` at all? Today they are not, and confining could break legitimate edits
+   outside the project (dotfiles, `~/.config`).
+3. Dirty-tree baseline: HEAD-only, or snapshot including uncommitted changes?
+4. re must keep working without git: what is the fallback when the directory is not a repository — today's shared
+   tree plus a warning, or refuse to run workers in parallel?
+
 # Done — `src/agent.rs` split into a module tree (2026-12-19)
 
 The last file over the 800-line rule (1013 non-test lines). Now:
