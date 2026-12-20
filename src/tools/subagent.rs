@@ -186,6 +186,7 @@ impl SubagentRunner {
             },
             system_prompt,
             reasoning_effort: Some(ReasoningEffort::Low),
+            plan_mode: false,
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let outcome = tokio::time::timeout(

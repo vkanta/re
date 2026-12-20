@@ -36,6 +36,7 @@ async fn tool_round_trip_against_copilot() {
             max_tokens: Some(2048),
         },
         system_prompt: "You are a coding agent. Use tools when asked.".into(),
+        plan_mode: false,
         reasoning_effort: None,
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

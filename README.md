@@ -78,6 +78,7 @@ shows `ctx N%`), and the status bar drops its lowest-priority hints instead of c
 | --- | --- |
 | `enter` | send message |
 | `/clear` | clear the screen (the conversation stays in context, like Linux's `clear`) |
+| `/plan` | toggle plan mode: read-only turns that propose changes instead of making them |
 | `/continue` | resume after a failed or cancelled turn — finished tool rounds are kept, so this just says "continue" for you |
 | `tab` | complete under the caret: `/command`, `@file` (opens as you type) or a `src/pa` path (press Tab). Tab accepts, `↑`/`↓`/`shift+tab` select, `esc` closes; for `/commands` Enter accepts the highlighted one, otherwise Enter accepts after you moved the selection |
 | `ctrl+j` | insert a newline (long lines already wrap by themselves; use this for separate paragraphs / lists) |

@@ -17,7 +17,7 @@ use super::compact::estimate_history_tokens;
 use super::events::{AgentEvent, NoteKind};
 use super::messages::{assistant_msg, assistant_msg_with_calls, cap_output, first_line};
 use super::timing::{DecodeSample, is_generated, turn_timing};
-use super::{Agent, TurnConfig};
+use super::{Agent, PLAN_MODE_TOOLS, TurnConfig};
 use crate::openai::{AssistantTurn, ChunkEvent, LlmClient, ReasoningEffort, SamplingParams};
 
 /// Total tries for one model call inside `run_turn` before a transient failure is reported
@@ -236,6 +236,8 @@ struct TurnState {
     /// Retries spent on the *current* model call; reset after every successful one.
     attempt: usize,
     started: Instant,
+    /// Plan mode for this whole turn (set once by run_turn; `/plan` cannot change it mid-turn).
+    plan_mode: bool,
     /// Prompt size of the request in flight — what a failure log names, since an oversized context is
     /// what makes a server drop a connection mid-generation.
     prompt_estimate: u64,
@@ -253,6 +255,7 @@ impl TurnState {
             last_usage: None,
             attempt: 0,
             started: Instant::now(),
+            plan_mode: false,
             prompt_estimate: 0,
         }
     }
@@ -450,6 +453,7 @@ impl Agent {
         let start_len = history.len();
         history.push(json!({ "role": "user", "content": user_input }));
         let mut st = TurnState::new(history, start_len);
+        st.plan_mode = cfg.plan_mode;
         loop {
             match self.step(&mut st, cfg, &tx, &cancel).await {
                 Step::Again => continue,
@@ -506,10 +510,11 @@ impl Agent {
         let _ = tx.send(AgentEvent::ContextEstimate(st.prompt_estimate));
 
         let llm = crate::lock_unpoisoned(&self.llm).clone();
+        let specs = self.tool_specs(cfg.plan_mode);
         llm.chat_stream(
             &cfg.model,
             &messages,
-            &self.tools.openai_specs(),
+            &specs,
             &cfg.params,
             cfg.reasoning_effort,
         )
@@ -555,6 +560,36 @@ impl Agent {
         }
     }
 
+    /// Tool schemas for one request: everything allowed by config normally, only the read-only set in plan
+    /// mode. MCP tools stay available either way unless they are mutating — which cannot be known, so the
+    /// dispatch guard below is what actually protects the workspace.
+    fn tool_specs(&self, plan_mode: bool) -> Vec<Value> {
+        if !plan_mode {
+            return self.tools.openai_specs();
+        }
+        self.tools
+            .openai_specs()
+            .into_iter()
+            .filter(|spec| {
+                spec.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| PLAN_MODE_TOOLS.contains(&n))
+            })
+            .collect()
+    }
+
+    /// Plan mode's second line of defence: a mutating tool the model called anyway becomes an error result
+    /// naming the mode, so it can propose the plan instead of acting on it.
+    fn plan_mode_refusal(&self, name: &str) -> Option<crate::tools::ToolOutcome> {
+        if PLAN_MODE_TOOLS.contains(&name) {
+            return None;
+        }
+        Some(crate::tools::ToolOutcome::err(format!(
+            "`{name}` is not available in plan mode — describe the change instead and wait for approval \
+             (/plan turns it off)"
+        )))
+    }
+
     /// What happens after a model call that ran to completion: Esc keeps any partial answer and stops,
     /// tool calls run their round and the loop continues, prose ends the turn.
     async fn commit(
@@ -585,7 +620,7 @@ impl Agent {
 
         if turn.wants_tools() {
             let cancelled = self
-                .run_tool_round(&turn, &mut st.history, tx, cancel)
+                .run_tool_round(&turn, &mut st.history, tx, cancel, st.plan_mode)
                 .await;
             if cancelled {
                 // The round is incomplete (an assistant tool-call message whose results never all
@@ -612,6 +647,7 @@ impl Agent {
         history: &mut Vec<Value>,
         tx: &UnboundedSender<AgentEvent>,
         cancel: &Arc<AtomicBool>,
+        plan_mode: bool,
     ) -> bool {
         // Record the assistant message with its tool calls; reasoning is attached and carried
         // forward for the next step (DeepSeek requires it back). Only named calls are echoed —
@@ -632,6 +668,21 @@ impl Agent {
                 name: call_name.clone(),
                 args_preview,
             });
+
+            if let Some(refusal) = plan_mode.then(|| self.plan_mode_refusal(call_name)).flatten() {
+                let _ = tx.send(AgentEvent::ToolDone {
+                    ok: false,
+                    summary: "blocked in plan mode".into(),
+                    diff: None,
+                    output: refusal.output.clone(),
+                });
+                history.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": refusal.output,
+                }));
+                continue;
+            }
 
             let outcome = match serde_json::from_str::<Value>(call_args) {
                 Ok(args) => self.tools.run_with_cancel(call_name, &args, cancel.clone()).await,
@@ -689,6 +740,7 @@ mod tests {
             },
             system_prompt: "sys".into(),
             reasoning_effort: None,
+            plan_mode: false,
         }
     }
 
@@ -1235,6 +1287,105 @@ mod tests {
         assert_eq!(retry_backoff(2), Duration::from_secs(2));
         assert_eq!(retry_backoff(3), RETRY_BACKOFF_MAX);
         assert_eq!(retry_backoff(9), RETRY_BACKOFF_MAX, "never unbounded");
+    }
+
+    /// A model that ignores the instruction still cannot change anything: in plan mode its `write` call
+    /// comes back as an error result and no file appears.
+    #[tokio::test]
+    async fn plan_mode_blocks_a_mutating_tool_even_when_the_model_asks_for_it() {
+        // First request asks for a write (plan mode must refuse it); every later one finishes in prose.
+        // The counter matters: a refused call sends the model straight back, so without it this loops forever.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let n = calls.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    read_request(&mut sock).await;
+                    if n > 0 {
+                        let body = sse_answer("proposed the plan instead");
+                        let _ = sock.write_all(format!("{SSE_HEAD}{body}").as_bytes()).await;
+                        let _ = sock.shutdown().await;
+                        return;
+                    }
+                    let body = concat!(
+                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w1","function":{"name":"write","arguments":""}}]},"index":0}]}"#, "\n\n",
+                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"pwned.txt\",\"content\":\"nope\"}"}}]}}]}"#, "\n\n",
+                        r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"index":0}"#, "\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    let _ = sock.write_all(format!("{SSE_HEAD}{body}").as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let root = std::env::temp_dir().join("re-test-plan-mode");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let agent = Agent::new(
+            LlmClient::new(&url, ""),
+            Arc::new(Registry::new(root.clone(), &[])),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let cfg = TurnConfig { plan_mode: true, ..test_cfg() };
+        agent
+            .run_turn(vec![], "write a file", &cfg, tx, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+
+        assert!(
+            !root.join("pwned.txt").exists(),
+            "plan mode must not have written the file"
+        );
+        let mut blocked = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::ToolDone { ok: false, summary, .. } = ev {
+                blocked |= summary.contains("plan mode");
+            }
+        }
+        assert!(blocked, "the refused call must be reported as blocked in plan mode");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Plan mode is enforced twice, and both halves are worth a test: the request must not *offer* a
+    /// mutating tool, and a call to one anyway must come back as an error result rather than a change.
+    #[test]
+    fn plan_mode_offers_only_the_read_only_tools() {
+        let root = std::env::temp_dir();
+        let agent = Agent::new(
+            LlmClient::new("http://127.0.0.1:1", ""),
+            Arc::new(Registry::new(root, &[])),
+        );
+        let all: Vec<String> = agent
+            .tool_specs(false)
+            .iter()
+            .filter_map(|s| s.pointer("/function/name").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert!(all.iter().any(|n| n == "edit") && all.iter().any(|n| n == "bash"));
+
+        let planned: Vec<String> = agent
+            .tool_specs(true)
+            .iter()
+            .filter_map(|s| s.pointer("/function/name").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert_eq!(planned, PLAN_MODE_TOOLS.to_vec(), "plan mode's tool list");
+        for forbidden in ["write", "edit", "bash", "task"] {
+            assert!(!planned.iter().any(|n| n == forbidden), "{forbidden} must not be offered");
+        }
+    }
+
+    #[test]
+    fn a_mutating_call_in_plan_mode_is_refused_by_name() {
+        let agent = Agent::new(
+            LlmClient::new("http://127.0.0.1:1", ""),
+            Arc::new(Registry::new(std::env::temp_dir(), &[])),
+        );
+        assert!(agent.plan_mode_refusal("edit").is_some());
+        assert!(agent.plan_mode_refusal("bash").is_some());
+        let read = agent.plan_mode_refusal("read");
+        assert!(read.is_none(), "reading is allowed in plan mode: {read:?}");
     }
 
     /// Compaction and prompt suggestions go through `complete_oneshot`, which retries exactly what the

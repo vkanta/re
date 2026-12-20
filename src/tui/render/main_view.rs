@@ -302,14 +302,22 @@ fn status_right(app: &App, theme: &Theme) -> (String, ratatui::style::Style) {
         .as_ref()
         .map(|id| app.models.iter().any(|m| m.id == *id && m.via_copilot))
         .unwrap_or(false);
+    // Plan mode gets a marker here rather than only in the transcript: it changes what the model may do,
+    // and a mode you cannot see is a mode you forget you turned on.
+    let plan = if app.plan_mode { " · PLAN" } else { "" };
     (
         format!(
-            "{}{} · {}",
+            "{}{}{} · {}",
             model,
             if cp { " [gh]" } else { "" },
+            plan,
             app.cfg.ui.theme
         ),
-        theme.muted_style(),
+        if app.plan_mode {
+            theme.base().fg(theme.warning)
+        } else {
+            theme.muted_style()
+        },
     )
 }
 

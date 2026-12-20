@@ -10,6 +10,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Plan mode** (`/plan`): turns run read-only — the model can `search`, `read` and `web_fetch`, and cannot
+  write, edit, run bash or spawn subagents. Enforced twice rather than by prompt alone: mutating tools are left
+  out of the request's tool list *and* refused at dispatch if a model calls one anyway (the refusal comes back
+  as a tool result naming plan mode, so it can propose instead). The system prompt asks for a numbered plan;
+  the status bar shows `PLAN` next to the model while it is on. Per run — not persisted.
 - **`/continue`**: resume after a failed or cancelled turn. Since a failure now keeps the rounds it finished,
   the conversation is mid-flight rather than lost — this sends "continue where you stopped" instead of making
   you retype the prompt. Refused (with a reason in the status line) while a turn is running or compaction is

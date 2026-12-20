@@ -241,6 +241,7 @@ mod wire_tests {
                 max_tokens: Some(8),
             },
             reasoning_effort: None,
+            plan_mode: false,
             system_prompt: system_prompt("You are re.", &dir, "FORMAT-CONTRACT"),
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

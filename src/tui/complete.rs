@@ -48,6 +48,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "let the model continue your prompt as you type (Tab accepts)",
     ),
     ("models", "pick a model (ctrl+l)"),
+    ("plan", "toggle plan mode: the model proposes changes instead of making them"),
     ("quit", "exit (ctrl+q)"),
     ("sessions", "resume, start or delete sessions (ctrl+o)"),
     ("settings", "server, sampling, theme (ctrl+s)"),

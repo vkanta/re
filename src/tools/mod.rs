@@ -52,7 +52,8 @@ pub struct ToolOutcome {
 }
 
 impl ToolOutcome {
-    fn err(msg: impl Into<String>) -> Self {
+    /// A failed outcome: the model sees `msg` as the tool result and can react to it.
+    pub(crate) fn err(msg: impl Into<String>) -> Self {
         Self {
             ok: false,
             output: format!("error: {}", msg.into()),

@@ -404,6 +404,7 @@ fn spawn_compaction_task(app: &mut App) {
             max_tokens: app.cfg.model.max_tokens,
         },
         reasoning_effort: None, // summaries don't need thinking tokens
+        plan_mode: false,
         system_prompt: String::new(),
     };
     tokio::spawn(async move {

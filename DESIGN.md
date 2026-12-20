@@ -405,6 +405,11 @@ is opt-in: each pause sends the typed text and recent conversation to the config
   is bounded by two guards: `[server] first_token_secs` (default 600 s) before the first chunk and
   `[server] stream_idle_secs` (default 300 s) between chunks; sharing one constant made a slow
   prefill look like a dead stream, retried until the turn died.
+- Plan mode (`/plan`) restricts a turn to `PLAN_MODE_TOOLS` (search/read/web_fetch) in two places: the request's
+  tool list, and a dispatch guard that turns a mutating call into an error result. The prompt asks for a numbered
+  plan; neither layer trusts the other, because a model can ignore an instruction but cannot call a tool it was
+  never offered — and if it guesses one anyway, the guard answers. Per run by design: a mode that outlived the
+  process would surprise.
 - `/continue` re-sends "continue where you stopped" as an ordinary turn; refused with a status-line reason
   while a turn or compaction is running, or when the session has no history yet. It exists because of the rule
   below: a failed turn keeps its rounds, so resuming is one word rather than a retyped prompt.

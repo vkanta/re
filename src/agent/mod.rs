@@ -31,7 +31,14 @@ pub struct TurnConfig {
     pub system_prompt: String,
     /// Thinking level for Qwen4-style models; `None` = don't send the field.
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Plan mode (`/plan`): the model may read and search but not change anything — no write/edit/bash/task.
+    /// Enforced twice, because a prompt alone is not enforcement: the mutating tools are left out of the
+    /// request's tool list *and* refused at dispatch if the model calls one anyway.
+    pub plan_mode: bool,
 }
+
+/// Tools offered in plan mode: everything that cannot change the workspace or spawn anything that can.
+pub const PLAN_MODE_TOOLS: &[&str] = &["search", "read", "web_fetch"];
 
 pub struct Agent {
     /// Behind a mutex so `/login` can swap the client (new Copilot account/endpoint) while

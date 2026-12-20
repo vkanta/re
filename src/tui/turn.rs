@@ -119,6 +119,9 @@ async fn start_turn(app: &mut App, mut text: String, from_input: bool) -> bool {
     if text == "/clear" {
         return clear_screen(app, from_input);
     }
+    if text == "/plan" {
+        return toggle_plan_mode(app, from_input);
+    }
     if text == "/continue" {
         // Rewrite the nudge and fall through: `/continue` is a turn like any other once it is allowed.
         match continue_target(app) {
@@ -154,6 +157,33 @@ fn continue_target(app: &mut App) -> Option<&'static str> {
     app.status_msg = None; // a stale note from an earlier attempt would otherwise linger
     Some("continue where you stopped")
 }
+
+/// `/plan` toggles plan mode: turns run read-only until it is switched off again. The state is per run (not
+/// persisted) — a mode that survived a restart would be surprising, and the status line shows it while on.
+fn toggle_plan_mode(app: &mut App, from_input: bool) -> bool {
+    app.prompt_history.push("/plan");
+    app.plan_mode = !app.plan_mode;
+    if from_input {
+        app.input = Editor::default();
+        app.completion.close();
+    }
+    app.status_msg = Some((
+        if app.plan_mode {
+            "plan mode on — the model can read and search but not change anything (/plan to turn off)".into()
+        } else {
+            "plan mode off".into()
+        },
+        MsgKind::Info,
+    ));
+    true
+}
+
+/// Plan mode's instruction to the model. The tool list is already filtered (`agent::PLAN_MODE_TOOLS`) and
+/// mutating calls are refused at dispatch; this is what makes the *output* a plan rather than an apology.
+pub(crate) const PLAN_MODE_PROMPT: &str = "\n\n## Plan mode is ON\nDo not modify anything and do not ask to \
+run commands that change files: propose the change instead. Read and search freely, then output a numbered \
+plan — each step naming the file(s) and what changes in them, and any risk or ordering constraint. The user \
+approves by turning plan mode off (/plan) and asking you to proceed.";
 
 /// `/clear` wipes the visible transcript. The conversation itself stays intact — history and
 /// the session file are untouched, so the model still sees everything from previous turns.
@@ -258,14 +288,21 @@ fn launch_agent_turn(app: &mut App, model_id: String, model_text: String) {
             max_tokens: app.cfg.model.max_tokens,
         },
         reasoning_effort: app.reasoning_effort,
+        plan_mode: app.plan_mode,
         // The renderer assumes the OUTPUT_FORMAT contract; append it to whatever prompt is
         // configured (default or user-written) so display stays well-formed. The workspace's
         // AGENTS.md goes between them, read now so an edit applies to this turn.
-        system_prompt: crate::project_notes::system_prompt(
-            &app.cfg.system.prompt,
-            &app.root,
-            crate::config::OUTPUT_FORMAT,
-        ),
+        system_prompt: {
+            let mut prompt = crate::project_notes::system_prompt(
+                &app.cfg.system.prompt,
+                &app.root,
+                crate::config::OUTPUT_FORMAT,
+            );
+            if app.plan_mode {
+                prompt.push_str(PLAN_MODE_PROMPT);
+            }
+            prompt
+        },
     };
 
     let tx_task = tx.clone(); // run_turn owns this; the outer tx sends Finished

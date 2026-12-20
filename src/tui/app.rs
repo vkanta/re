@@ -363,6 +363,8 @@ pub struct App {
     pub context_tokens: u64,
     /// True while an automatic compaction request is in flight (blocks new turns).
     pub compact_pending: bool,
+    /// Plan mode (`/plan`): turns run with the read-only tool set only — see `agent::PLAN_MODE_TOOLS`.
+    pub plan_mode: bool,
     /// LSP manager shared with the tool registry; `None` when disabled.
     pub lsp: Option<Arc<LspManager>>,
 }
@@ -428,7 +430,7 @@ impl App {
             turn_start_for_footer: None, view_top: 0, generating: false,
             cancel: Arc::new(AtomicBool::new(false)), view: View::Main, diff_cycle_idx: 0,
             status_msg: None, scroll: 0, at_bottom: true, turn_start: None,
-            first_token_at: None, tokens_this_turn: 0, compact_pending: false,
+            first_token_at: None, tokens_this_turn: 0, compact_pending: false, plan_mode: false,
         }
     }
 }

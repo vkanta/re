@@ -288,6 +288,9 @@ Measured with an indentation-aware scan over every non-test file (the old `plan.
 
 - [x] clippy is clean under `-D warnings` across all targets; 415 unit + 17 integration tests unchanged.
 
+- [x] Plan mode (`/plan`) — read-only tool set enforced at both the request and dispatch layers. Model *roles*
+      with a fallback chain and git-worktree isolation for subagents are still open (below).
+
 ## Still over the limit (small ones, 61–69 lines)
 
 - [ ] `tui::render::input_box::draw_completion` (69), `tools::lsp_tools::run_lsp_query` (68),

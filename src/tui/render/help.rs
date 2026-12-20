@@ -119,6 +119,10 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "resume after a failed or cancelled turn — finished work is kept",
             ),
             (
+                "/plan",
+                "toggle plan mode: read-only turns that propose changes instead of making them",
+            ),
+            (
                 "/login",
                 "GitHub accounts: who is logged in, log in to github.com or a GHE tenant, log out",
             ),
