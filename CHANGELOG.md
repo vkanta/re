@@ -8,6 +8,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Subagent `worker` tasks no longer run concurrently.** They all share your working tree — there is no isolation
+  (see TODO.md for the worktree proposal and what merge-back would require) — so two workers could edit one file at
+  once with nothing to detect it. Writers now queue on a single lock per `task` call; scouts are read-only by
+  construction, keep fanning out in parallel, and may run alongside a worker. The rule is tested through the same
+  function production calls, with a scout group as the control that proves the harness can observe concurrency at
+  all — otherwise "one writer at a time" would be an untested claim about a single-threaded runtime. Also corrects
+  README's subagent timeout: it has been 15 minutes (`SUBAGENT_TIMEOUT = 900 s`) since `88fb952`, not the 5 minutes
+  it claimed.
 - **The event loop's queueing rules are now tested** — headlessly, with no PTY and no dependency. Queued prompts
   hold while a turn *or* a compaction is in flight and run when the app is free; a prompt that cannot start drops
   everything behind it into ↑ recall rather than losing the typing or firing it against the wrong conversation;

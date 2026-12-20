@@ -75,6 +75,25 @@ pub struct SubagentRunner {
     timeout: std::time::Duration,
 }
 
+/// One writer at a time across a single `task` call. Subagents share the parent's working tree (there is no
+/// isolation — see TODO.md's proposal), so two `worker` agents editing concurrently can clobber each other with
+/// nothing to detect it. Scouts are read-only by construction and skip this, so research still fans out freely
+/// and may run alongside a worker.
+type WriterLock = Arc<tokio::sync::Mutex<()>>;
+
+/// Take the writer slot for `kind`, if this subagent writes at all. Extracted from [`SubagentRunner::run`] so
+/// the rule itself is testable: `run_one` needs a live model, mutual exclusion does not.
+async fn writer_permit<'a>(
+    kind: &str,
+    writers: &'a WriterLock,
+) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+    if kind == "worker" {
+        Some(writers.lock().await)
+    } else {
+        None
+    }
+}
+
 impl SubagentRunner {
     pub fn new(
         root: PathBuf,
@@ -130,9 +149,16 @@ impl SubagentRunner {
             specs.push((task.to_string(), agent_kind.to_string()));
         }
 
-        let futures = specs
-            .into_iter()
-            .map(|(task, kind)| self.run_one(task, kind, cancel.clone()));
+        // Order and result indexing are unchanged: every task still starts, writers just queue on the lock.
+        let writers: WriterLock = Arc::new(tokio::sync::Mutex::new(()));
+        let futures = specs.into_iter().map(|(task, kind)| {
+            let writers = writers.clone();
+            let cancel = cancel.clone(); // each task needs its own handle on the shared flag
+            async move {
+                let _slot = writer_permit(&kind, &writers).await;
+                self.run_one(task, kind, cancel).await
+            }
+        });
         let results = futures_util::future::join_all(futures).await;
 
         let mut ok = true;
@@ -236,6 +262,63 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The rule the isolation proposal cannot yet provide: subagents share one working tree, so writers must not
+    /// run at once. Tested through `writer_permit` — what `run` actually calls — because going via `run_one`
+    /// would need a live model and wall-clock timing that proves nothing.
+    ///
+    /// The scout group is the control: if this harness could not observe concurrency on a single-threaded
+    /// runtime, "peak writers == 1" would be meaningless rather than reassuring.
+    #[tokio::test]
+    async fn workers_never_overlap_while_scouts_do() {
+        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+
+        let writers: WriterLock = Arc::new(tokio::sync::Mutex::new(()));
+        let running_w = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak_w = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let running_s = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak_s = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        // Four writers: each holds the slot long enough that a missing lock would show up as overlap.
+        for _ in 0..4 {
+            let (w, run, peak) = (writers.clone(), running_w.clone(), peak_w.clone());
+            handles.push(tokio::spawn(async move {
+                let Some(_slot) = writer_permit("worker", &w).await else {
+                    panic!("a worker must take the slot");
+                };
+                let n = run.fetch_add(1, SeqCst) + 1;
+                peak.fetch_max(n, SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                run.fetch_sub(1, SeqCst);
+            }));
+        }
+        // Scouts need no slot (read-only), so they overlap freely.
+        for _ in 0..3 {
+            let (w, run, peak) = (writers.clone(), running_s.clone(), peak_s.clone());
+            handles.push(tokio::spawn(async move {
+                assert!(
+                    writer_permit("scout", &w).await.is_none(),
+                    "a scout takes no slot"
+                );
+                let n = run.fetch_add(1, SeqCst) + 1;
+                peak.fetch_max(n, SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                run.fetch_sub(1, SeqCst);
+            }));
+        }
+
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(peak_w.load(SeqCst), 1, "two workers wrote at once");
+        assert!(
+            peak_s.load(SeqCst) > 1,
+            "the harness cannot see concurrency here (peak scouts {}), so the writer result proves nothing",
+            peak_s.load(SeqCst)
+        );
+        let _ = Relaxed;
+    }
 
     #[test]
     fn rejects_too_many_tasks() {

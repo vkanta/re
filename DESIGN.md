@@ -230,6 +230,8 @@ detail):
   parent's next-request cache key.
 
 Safety/liveness:
+- Writers are serialised: every `worker` task takes one lock per `task` call (`writer_permit`) because they share
+  the parent's working tree, while read-only scouts fan out freely. See TODO.md for what real isolation would need.
 - `SUBAGENT_TIMEOUT` (900 s) wraps each subagent's `run_turn` in `tokio::time::timeout`; on
   expiry the timeout drops that subagent's future — which closes its in-flight HTTP request
   server-side — and only that one entry is reported as failed. The shared cancel flag is

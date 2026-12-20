@@ -227,7 +227,7 @@ fn task_spec() -> ToolSpec {
                         "type": "object",
                         "properties": {
                             "task": {"type": "string", "description": "Self-contained instructions for the subagent: what to do, which files are involved, what result you expect. The subagent sees ONLY this text plus AGENTS.md — include every fact it needs."},
-                            "agent": {"type": "string", "enum": ["scout", "worker"], "description": "scout: read-only research (search/read/web_fetch), cheap model. worker: may edit files and run commands, full tool set. Default: scout for questions, worker for changes."}
+                            "agent": {"type": "string", "enum": ["scout", "worker"], "description": "scout: read-only research (search/read/web_fetch), cheap model — these fan out in parallel. worker: may edit files and run commands, full tool set; workers share the workspace so they run one at a time. Default: scout for questions, worker for changes."}
                         },
                         "required": ["task"],
                         "additionalProperties": false

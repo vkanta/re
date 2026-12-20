@@ -174,7 +174,8 @@ call takes a list of `{task, agent}` entries (up to `[agent].max_parallel`, defa
   default: pointed at `[agent].scout_model` when set, otherwise the parent's model. Use it
   for "where is X", "what does this file do", "find every caller of Y" style research.
 - **`worker`** — the full tool set (minus `task` itself — no recursive spawning), always on
-  the parent's model since it may edit files and run commands.
+  the parent's model since it may edit files and run commands. Workers share your working tree, so they
+  run **one at a time**; scouts are read-only and still fan out in parallel.
 
 Each subagent is a *fresh* agent: it sees only its own `task` instruction plus the
 workspace's `AGENTS.md`, never the parent conversation. That is deliberate — it keeps
@@ -183,7 +184,7 @@ hand over every fact the subagent needs up front. A subagent's final answer is c
 4000 characters before it reaches the parent's history, so a long worker run never turns
 into a second full transcript sitting in context — only the verdict comes back.
 
-A subagent run is capped at 5 minutes wall-clock and is cancelled along with the rest of
+A subagent run is capped at 15 minutes wall-clock (`SUBAGENT_TIMEOUT`) and is cancelled along with the rest of
 the turn if you press Esc. Disable the tool entirely with `[agent].subagents = false`.
 
 ### Model roles

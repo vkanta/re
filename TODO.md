@@ -294,9 +294,10 @@ Either answer is defensible, but it has to be chosen deliberately: it decides wh
 
 ## Recommendation
 
-- **Now, cheap and dependency-free: stop running workers in parallel.** Keep scouts parallel (read-only), run
-  `worker` tasks one at a time. That removes concurrent-write conflicts entirely — the actual harm — without git,
-  worktrees or merge semantics. It costs throughput only for people who delegate multiple *writing* agents at once.
+- **Done 2026-12-20: workers no longer run in parallel.** `writer_permit` gates every `worker` on one lock per
+  `task` call while scouts fan out as before (read-only, so they need no slot and may overlap a worker). No git,
+  no worktrees, no merge semantics — the concurrent-write harm is gone. Cost: delegating several *writing* agents
+  at once now takes them in sequence.
 - **Then, if parallel workers earn their keep: option 1 first.** Report-only merge-back tells us whether conflicts
   are real before building a merge engine; option 2 can follow with evidence rather than speculation.
 
