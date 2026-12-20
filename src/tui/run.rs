@@ -494,51 +494,65 @@ async fn refresh_lsp_sidebar(app: &mut App) {
     }
 }
 
-
-    /// The scout model must arrive resolved, not verbatim: subagents are wired once at startup, so a name no
-    /// provider offers would otherwise 400 on every `task` call instead of being caught up front.
-    #[test]
-    fn the_scout_model_is_resolved_before_subagents_are_wired() {
-        // A Copilot model that is listed but cannot serve /chat/completions — the one case where being
-        // offered is not enough (local models are always chat-capable, so `via_copilot` decides it).
-        let copilot_completion_only = ModelInfo {
-            id: "text-embedding".into(),
-            display_name: "text-embedding".into(),
+/// The scout model must arrive resolved, not verbatim: subagents are wired once at startup, so a name no
+/// provider offers would otherwise 400 on every `task` call instead of being caught up front.
+#[test]
+fn the_scout_model_is_resolved_before_subagents_are_wired() {
+    // A Copilot model that is listed but cannot serve /chat/completions — the one case where being
+    // offered is not enough (local models are always chat-capable, so `via_copilot` decides it).
+    let copilot_completion_only = ModelInfo {
+        id: "text-embedding".into(),
+        display_name: "text-embedding".into(),
+        loaded: true,
+        context_length: None,
+        via_copilot: true,
+        chat_completions: false,
+    };
+    let offered = vec![
+        ModelInfo {
+            id: "gpt-4.1".into(),
+            display_name: "gpt-4.1".into(),
             loaded: true,
             context_length: None,
-            via_copilot: true,
-            chat_completions: false,
-        };
-        let offered = vec![
-            ModelInfo {
-                id: "gpt-4.1".into(),
-                display_name: "gpt-4.1".into(),
-                loaded: true,
-                context_length: None,
-                via_copilot: false,
-                chat_completions: true,
-            },
-            copilot_completion_only,
-        ];
+            via_copilot: false,
+            chat_completions: true,
+        },
+        copilot_completion_only,
+    ];
 
-        // Unset: subagents run on the selected model (the runner's own empty-string rule agrees).
-        let mut cfg = Config::default();
-        assert_eq!(scout_model_for(&cfg, &offered, &Some("gpt-4.1".into())), "gpt-4.1");
+    // Unset: subagents run on the selected model (the runner's own empty-string rule agrees).
+    let mut cfg = Config::default();
+    assert_eq!(
+        scout_model_for(&cfg, &offered, &Some("gpt-4.1".into())),
+        "gpt-4.1"
+    );
 
-        // Offered and able to serve chat: used as configured.
-        cfg.agent.scout_model = "gpt-4.1".into();
-        assert_eq!(scout_model_for(&cfg, &offered, &Some("other".into())), "gpt-4.1");
+    // Offered and able to serve chat: used as configured.
+    cfg.agent.scout_model = "gpt-4.1".into();
+    assert_eq!(
+        scout_model_for(&cfg, &offered, &Some("other".into())),
+        "gpt-4.1"
+    );
 
-        // Listed but completion-only, or not offered at all: the selected model, never the bad name.
-        cfg.agent.scout_model = "text-embedding".into();
-        assert_eq!(scout_model_for(&cfg, &offered, &Some("gpt-4.1".into())), "gpt-4.1");
-        cfg.agent.scout_model = "typo-model".into();
-        assert_eq!(scout_model_for(&cfg, &offered, &Some("gpt-4.1".into())), "gpt-4.1");
+    // Listed but completion-only, or not offered at all: the selected model, never the bad name.
+    cfg.agent.scout_model = "text-embedding".into();
+    assert_eq!(
+        scout_model_for(&cfg, &offered, &Some("gpt-4.1".into())),
+        "gpt-4.1"
+    );
+    cfg.agent.scout_model = "typo-model".into();
+    assert_eq!(
+        scout_model_for(&cfg, &offered, &Some("gpt-4.1".into())),
+        "gpt-4.1"
+    );
 
-        // Nothing discovered from either provider: no basis to contradict the config, so it passes through.
-        cfg.agent.scout_model = "typo-model".into();
-        assert_eq!(scout_model_for(&cfg, &[], &Some("gpt-4.1".into())), "typo-model");
-    }
+    // Nothing discovered from either provider: no basis to contradict the config, so it passes through.
+    cfg.agent.scout_model = "typo-model".into();
+    assert_eq!(
+        scout_model_for(&cfg, &[], &Some("gpt-4.1".into())),
+        "typo-model"
+    );
+}
 #[cfg(test)]
 mod tests {
     /// Regression test for the lost-LSP-update bug. Two defects compounded: (1) the wakeups

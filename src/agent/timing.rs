@@ -71,7 +71,12 @@ fn log_delta_drift(deltas: u64, exact: u64) {
     }
     let ratio = exact as f64 / deltas as f64;
     if (ratio - 1.0).abs() > 0.15 {
-        tracing::info!(deltas, exact, ratio, "streamed deltas differ from server token count");
+        tracing::info!(
+            deltas,
+            exact,
+            ratio,
+            "streamed deltas differ from server token count"
+        );
     }
 }
 
@@ -133,10 +138,18 @@ mod tests {
         assert!((s.secs() - 2.0).abs() < 1e-6, "{}", s.secs());
 
         // protocol chatter is not model output
-        assert!(!is_generated(&ChunkEvent::Done { finish_reason: Some("stop".into()), usage: None }));
+        assert!(!is_generated(&ChunkEvent::Done {
+            finish_reason: Some("stop".into()),
+            usage: None
+        }));
         assert!(is_generated(&ChunkEvent::Token("hi".into())));
         assert!(is_generated(&ChunkEvent::Reasoning("hm".into())));
-        assert!(is_generated(&ChunkEvent::ToolCallDelta { index: 0, id: None, name: None, arguments: "{}".into() }));
+        assert!(is_generated(&ChunkEvent::ToolCallDelta {
+            index: 0,
+            id: None,
+            name: None,
+            arguments: "{}".into()
+        }));
     }
 
     #[test]
@@ -147,7 +160,10 @@ mod tests {
         let mut loud = sample_at(zero, 0.0);
         loud.record(zero + Duration::from_secs_f64(2.0));
         let timing = turn_timing(&[quiet, loud]).expect("timing");
-        assert_eq!(timing.0, 2, "the silent call's 500 tokens must not enter the count");
+        assert_eq!(
+            timing.0, 2,
+            "the silent call's 500 tokens must not enter the count"
+        );
         assert!((timing.1 - 2.0).abs() < 1e-6);
         // nothing generated at all → no figure rather than a divide-by-zero or a made-up rate
         assert_eq!(turn_timing(&[]), None);
@@ -166,7 +182,10 @@ mod tests {
         b.record(zero + Duration::from_secs_f64(4.0));
         b.seal(Some(50));
         let (tokens, secs) = turn_timing(&[a, b]).expect("timing");
-        assert_eq!(tokens, 150, "exact counts must not be mixed with delta counts");
+        assert_eq!(
+            tokens, 150,
+            "exact counts must not be mixed with delta counts"
+        );
         assert!((secs - 4.0).abs() < 1e-6);
 
         // one call without usage → the whole figure falls back to counted deltas (one unit)
@@ -175,7 +194,10 @@ mod tests {
         a2.seal(Some(100));
         let c = sample_at(zero, 2.0);
         let (tokens2, _) = turn_timing(&[a2, c]).expect("timing");
-        assert_eq!(tokens2, 3, "mixed units are worse than a consistent approximation");
+        assert_eq!(
+            tokens2, 3,
+            "mixed units are worse than a consistent approximation"
+        );
     }
 
     #[test]

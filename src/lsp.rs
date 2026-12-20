@@ -21,10 +21,10 @@ mod manager;
 mod protocol;
 mod server;
 
-pub(crate) use protocol::{path_to_uri, uri_to_path};
 pub use builtins::binary_on_path;
 pub use diag::Diag;
 pub use manager::{COLD_START_WINDOW, LspManager};
+pub(crate) use protocol::{path_to_uri, uri_to_path};
 
 use std::path::{Path, PathBuf};
 

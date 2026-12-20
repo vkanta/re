@@ -1178,9 +1178,14 @@ fn navigation_tools_answer_through_the_registry() {
             )
             .await;
         let hover = reg
-            .run("lsp_hover", &serde_json::json!({ "path": "hello.rs", "line": 4 }))
+            .run(
+                "lsp_hover",
+                &serde_json::json!({ "path": "hello.rs", "line": 4 }),
+            )
             .await;
-        let symbols = reg.run("lsp_symbols", &serde_json::json!({ "path": "hello.rs" })).await;
+        let symbols = reg
+            .run("lsp_symbols", &serde_json::json!({ "path": "hello.rs" }))
+            .await;
         (definition, references, hover, symbols)
     });
 
@@ -1188,28 +1193,28 @@ fn navigation_tools_answer_through_the_registry() {
     // came back beside it so the hit can be judged without another `read`.
     assert!(out.0.ok, "lsp_definition failed: {}", out.0.output);
     assert_eq!(
-        out.0.output,
-        "hello.rs:4: fn four() {}",
+        out.0.output, "hello.rs:4: fn four() {}",
         "the 1-based line became the server's 0-based one, and its source came back beside it"
     );
 
     // references: every use, in order, each with its own source line.
     assert!(out.1.ok, "lsp_references failed: {}", out.1.output);
     assert_eq!(
-        out.1.output,
-        "hello.rs:1: fn one() {}\nhello.rs:6: fn six() {}",
+        out.1.output, "hello.rs:1: fn one() {}\nhello.rs:6: fn six() {}",
         "every use, each with its own source line"
     );
 
     // hover: every part of `contents` is shown, code first then the docs.
     assert!(out.2.ok, "lsp_hover failed: {}", out.2.output);
-    assert_eq!(out.2.output, "fn go() -> u32\n\nDocs here.", "code first, then the docs");
+    assert_eq!(
+        out.2.output, "fn go() -> u32\n\nDocs here.",
+        "code first, then the docs"
+    );
 
     // symbols: nested outline indented one level per depth, lines 1-based as always.
     assert!(out.3.ok, "lsp_symbols failed: {}", out.3.output);
     assert_eq!(
-        out.3.output,
-        "    1  function outer\n      2  method inner  () -> u32",
+        out.3.output, "    1  function outer\n      2  method inner  () -> u32",
         "nested outline, indented one level per depth"
     );
 

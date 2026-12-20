@@ -40,16 +40,36 @@ fn push_user(m: &Value, out: &mut Vec<Block>) {
 
 /// An assistant message: its thinking (if any), its text, then one running tool row per call it asked for.
 fn push_assistant(m: &Value, out: &mut Vec<Block>, pending: &mut Vec<(usize, String)>) {
-    if let Some(r) = m.get("reasoning_content").and_then(Value::as_str).filter(|r| !r.is_empty()) {
-        out.push(Block::Thinking { text: r.to_string() });
+    if let Some(r) = m
+        .get("reasoning_content")
+        .and_then(Value::as_str)
+        .filter(|r| !r.is_empty())
+    {
+        out.push(Block::Thinking {
+            text: r.to_string(),
+        });
     }
     // null content = a pure tool-call message; nothing to show for it.
-    if let Some(Value::String(s)) = m.get("content").filter(|c| !c.as_str().unwrap_or("").is_empty()) {
+    if let Some(Value::String(s)) = m
+        .get("content")
+        .filter(|c| !c.as_str().unwrap_or("").is_empty())
+    {
         out.push(Block::Assistant { text: s.clone() });
     }
-    for c in m.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
-        let name = c.pointer("/function/name").and_then(Value::as_str).unwrap_or("?");
-        let args = c.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("");
+    for c in m
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let name = c
+            .pointer("/function/name")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let args = c
+            .pointer("/function/arguments")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         out.push(Block::Tool {
             name: name.to_string(),
             args_preview: args.chars().take(140).collect(),
@@ -59,7 +79,11 @@ fn push_assistant(m: &Value, out: &mut Vec<Block>, pending: &mut Vec<(usize, Str
             diff_stats: None,
             output: String::new(),
         });
-        let id = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let id = c
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         pending.push((out.len() - 1, id));
     }
 }
@@ -73,11 +97,21 @@ fn fill_tool_result(m: &Value, out: &mut [Block], pending: &mut Vec<(usize, Stri
     };
     let (bi, _) = pending.remove(pos);
     let content = m.get("content").and_then(Value::as_str).unwrap_or("");
-    let Some(Block::Tool { status, summary, output, .. }) = out.get_mut(bi) else {
+    let Some(Block::Tool {
+        status,
+        summary,
+        output,
+        ..
+    }) = out.get_mut(bi)
+    else {
         return;
     };
     *output = crate::agent::cap_output(content);
-    *status = if content.starts_with("error:") { ToolStatus::Failed } else { ToolStatus::Success };
+    *status = if content.starts_with("error:") {
+        ToolStatus::Failed
+    } else {
+        ToolStatus::Success
+    };
     *summary = crate::agent::first_line(content);
 }
 
@@ -85,7 +119,10 @@ fn fill_tool_result(m: &Value, out: &mut [Block], pending: &mut Vec<(usize, Stri
 /// than "running" forever if one does.
 fn mark_interrupted(out: &mut [Block], pending: Vec<(usize, String)>) {
     for (bi, _) in pending {
-        if let Some(Block::Tool { status, summary, .. }) = out.get_mut(bi) {
+        if let Some(Block::Tool {
+            status, summary, ..
+        }) = out.get_mut(bi)
+        {
             *status = ToolStatus::Failed;
             *summary = "interrupted".into();
         }

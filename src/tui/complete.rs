@@ -33,10 +33,19 @@ const INDEX_TTL: Duration = Duration::from_secs(10);
 /// Slash commands the input understands: `(name, description)`. `send_turn` executes them, so a
 /// new command must be added here *and* handled there.
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[
-    ("build", "leave plan mode: the model may edit files and run commands again"),
+    (
+        "build",
+        "leave plan mode: the model may edit files and run commands again",
+    ),
     ("clear", "clear the screen (conversation stays in context)"),
-    ("compact", "summarize older context now instead of waiting for the threshold"),
-    ("continue", "resume after a failed or cancelled turn (keeps finished work)"),
+    (
+        "compact",
+        "summarize older context now instead of waiting for the threshold",
+    ),
+    (
+        "continue",
+        "resume after a failed or cancelled turn (keeps finished work)",
+    ),
     ("diff", "open the next file-edit diff (ctrl+d)"),
     ("help", "keys and commands (F1)"),
     ("history", "search your past prompts (ctrl+r)"),
@@ -50,7 +59,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "let the model continue your prompt as you type (Tab accepts)",
     ),
     ("models", "pick a model (ctrl+l)"),
-    ("plan", "turn on plan mode: read-only turns that propose changes (/build to leave)"),
+    (
+        "plan",
+        "turn on plan mode: read-only turns that propose changes (/build to leave)",
+    ),
     ("quit", "exit (ctrl+q)"),
     ("sessions", "resume, start or delete sessions (ctrl+o)"),
     ("settings", "server, sampling, theme (ctrl+s)"),

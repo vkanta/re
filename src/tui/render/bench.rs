@@ -53,9 +53,7 @@ fn bench_streaming_frame_cost_vs_transcript_length() {
     for n in [50usize, 200, 800, 3_000] {
         let mut app = app_with(long_transcript(n), true);
         let (total, per) = time_frames(&mut app, &mut term, FRAMES);
-        println!(
-            "stream {n:4} blocks: {per:.3} ms/frame ({total:.1} ms for {FRAMES})"
-        );
+        println!("stream {n:4} blocks: {per:.3} ms/frame ({total:.1} ms for {FRAMES})");
     }
 }
 

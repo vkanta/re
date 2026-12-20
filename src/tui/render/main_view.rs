@@ -13,8 +13,8 @@ use super::input_box::{draw_completion, draw_input_text, input_metrics};
 use super::sidebar::{draw_sidebar, sidebar_lines};
 use super::status::{phase_of, phase_text, status_line};
 use super::{effort_label, measure_lines, sidebar_visible};
-use crate::tui::{App, Rendered, block_fingerprint};
 use crate::tui::theme::Theme;
+use crate::tui::{App, Rendered, block_fingerprint};
 
 pub(super) fn draw_main(f: &mut Frame, app: &mut App) {
     let theme = Theme::by_name(&app.cfg.ui.theme);
@@ -160,7 +160,9 @@ fn ensure_lines(app: &mut App, indices: &[usize], theme: &Theme) {
         if app.rendered[i].lines.is_some() {
             continue;
         }
-        let Some(block) = app.transcript.get(i) else { continue };
+        let Some(block) = app.transcript.get(i) else {
+            continue;
+        };
         // Same collapse rule as `refresh_cache`: the newest block of a running turn stays open.
         let live = app.generating && i + 1 == app.transcript.len();
         let lines = block_lines(
@@ -433,7 +435,8 @@ mod tests {
     /// Draw `app` at an arbitrary size (a resize changes every block's wrapped height).
     fn draw_at(app: &mut App, w: u16, h: u16) -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| crate::tui::render::render_view(f, app)).unwrap();
+        term.draw(|f| crate::tui::render::render_view(f, app))
+            .unwrap();
         let buf = term.backend().buffer().clone();
         (0..h)
             .map(|y| super::super::testkit::row_text(&buf, y, w))
@@ -444,10 +447,8 @@ mod tests {
     /// can land in the middle of one.
     fn tall_transcript(blocks: usize) -> Vec<Block> {
         (0..blocks)
-            .map(|i| {
-                Block::Assistant {
-                    text: format!("block {i}: {}", "word ".repeat(120)),
-                }
+            .map(|i| Block::Assistant {
+                text: format!("block {i}: {}", "word ".repeat(120)),
             })
             .collect()
     }
@@ -456,7 +457,9 @@ mod tests {
     /// the window can be asserted exactly.
     fn markers(n: usize) -> Vec<Block> {
         (0..n)
-            .map(|i| Block::Assistant { text: format!("MARK{i:02}") })
+            .map(|i| Block::Assistant {
+                text: format!("MARK{i:02}"),
+            })
             .collect()
     }
 
@@ -497,7 +500,10 @@ mod tests {
 
         // Rows before block 5: five single-row blocks (2 rows each) plus this one's own start.
         let start_of_5: usize = app.rendered[..5].iter().map(|r| r.height + 1).sum();
-        assert_eq!(app.rendered[5].height, 3, "the tall block must span three rows");
+        assert_eq!(
+            app.rendered[5].height, 3,
+            "the tall block must span three rows"
+        );
         app.at_bottom = false;
         app.scroll = start_of_5 + 2;
 
@@ -517,7 +523,10 @@ mod tests {
     fn a_frame_that_changes_nothing_renders_no_blocks() {
         let mut app = crate::tui::render::testkit::app_with(tall_transcript(20), false);
         draw_rows(&mut app); // primes the cache
-        assert!(super::super::blocks::renders() > 0, "the first frame does render");
+        assert!(
+            super::super::blocks::renders() > 0,
+            "the first frame does render"
+        );
 
         super::super::blocks::reset_renders();
         draw_rows(&mut app);
@@ -556,12 +565,20 @@ mod tests {
         app.thinking_expanded = !app.thinking_expanded;
         super::super::blocks::reset_renders();
         draw_rows(&mut app);
-        assert_eq!(super::super::blocks::renders(), 8, "alt+t rebuilds the transcript");
+        assert_eq!(
+            super::super::blocks::renders(),
+            8,
+            "alt+t rebuilds the transcript"
+        );
 
         // A narrower terminal changes every block's wrapped height, so all of them are rebuilt.
         super::super::blocks::reset_renders();
         draw_at(&mut app, 60, 40);
-        assert_eq!(super::super::blocks::renders(), 8, "a resize rebuilds the transcript");
+        assert_eq!(
+            super::super::blocks::renders(),
+            8,
+            "a resize rebuilds the transcript"
+        );
     }
 
     #[test]
@@ -598,7 +615,10 @@ mod tests {
 
         let kept = app.rendered.iter().filter(|r| r.lines.is_some()).count();
         let measured = app.rendered.iter().filter(|r| r.height > 0).count();
-        assert_eq!(measured, 400, "every block keeps its height for exact scrolling");
+        assert_eq!(
+            measured, 400,
+            "every block keeps its height for exact scrolling"
+        );
         assert!(
             kept < 120,
             "only a viewport's worth of lines should be held, not all 400 blocks (kept {kept})"
@@ -614,14 +634,18 @@ mod tests {
             "scrolling to the top must show the first block: {:?}",
             &rows[..4]
         );
-        assert!(super::super::blocks::renders() > 0, "the re-shown blocks were rendered");
+        assert!(
+            super::super::blocks::renders() > 0,
+            "the re-shown blocks were rendered"
+        );
 
         // Scrolled to the top now: everything *below* the margin must have been dropped too (the tail
         // of a long session is what would otherwise keep holding rendered lines forever).
         let held = app.rendered.iter().filter(|r| r.lines.is_some()).count();
         assert!(
             held < 120,
-            "scrolling up left {} blocks' lines resident", held
+            "scrolling up left {} blocks' lines resident",
+            held
         );
     }
 
@@ -683,7 +707,8 @@ mod tests {
         app.plan_mode = true;
         let rows = draw_rows(&mut app);
         assert!(
-            rows.iter().any(|r| r.contains("PLAN") && r.contains("esc cancel")),
+            rows.iter()
+                .any(|r| r.contains("PLAN") && r.contains("esc cancel")),
             "generating: {rows:?}"
         );
     }
@@ -697,25 +722,35 @@ mod tests {
 
         crate::tui::turn_testhooks::build(&mut app);
         assert!(!app.plan_mode, "/build leaves plan mode");
-        let note = app
-            .transcript
-            .iter()
-            .rev()
-            .find_map(|b| match b {
-                Block::Note(_, text) => Some(text.clone()),
-                _ => None,
-            });
+        let note = app.transcript.iter().rev().find_map(|b| match b {
+            Block::Note(_, text) => Some(text.clone()),
+            _ => None,
+        });
         let text = note.clone().unwrap_or_default();
-        assert!(text.contains("build mode"), "the transcript records it: {note:?}");
+        assert!(
+            text.contains("build mode"),
+            "the transcript records it: {note:?}"
+        );
 
         // Asking again is a no-op with an explanation, not a second note.
-        let notes = app.transcript.iter().filter(|b| matches!(b, Block::Note(..))).count();
+        let notes = app
+            .transcript
+            .iter()
+            .filter(|b| matches!(b, Block::Note(..)))
+            .count();
         crate::tui::turn_testhooks::build(&mut app);
         assert_eq!(
             notes,
-            app.transcript.iter().filter(|b| matches!(b, Block::Note(..))).count(),
+            app.transcript
+                .iter()
+                .filter(|b| matches!(b, Block::Note(..)))
+                .count(),
             "a repeated /build must not add another note"
         );
-        assert!(app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("not in plan mode")));
+        assert!(
+            app.status_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("not in plan mode"))
+        );
     }
 }

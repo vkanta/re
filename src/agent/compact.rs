@@ -4,7 +4,6 @@
 //! results (a server rejects that shape), and any failure leaves the original history untouched — a
 //! failed compaction must never lose the conversation.
 
-
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
@@ -183,7 +182,8 @@ impl Agent {
         }));
         new_history.extend_from_slice(&history[split..]);
         Ok((new_history, turn.usage))
-    }}
+    }
+}
 
 #[cfg(test)]
 mod tests {

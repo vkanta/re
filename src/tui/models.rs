@@ -294,12 +294,21 @@ pub(crate) struct RoleModel {
 pub(crate) fn role_model(configured: &str, models: &[ModelInfo], fallback: &str) -> RoleModel {
     let configured = configured.trim();
     if configured.is_empty() {
-        return RoleModel { id: fallback.to_string(), warning: None };
+        return RoleModel {
+            id: fallback.to_string(),
+            warning: None,
+        };
     }
     if models.is_empty() {
-        return RoleModel { id: configured.to_string(), warning: None };
+        return RoleModel {
+            id: configured.to_string(),
+            warning: None,
+        };
     }
-    match models.iter().find(|m| m.id == configured || m.display_name == configured) {
+    match models
+        .iter()
+        .find(|m| m.id == configured || m.display_name == configured)
+    {
         Some(m) if !m.via_copilot || m.chat_completions => RoleModel {
             id: m.id.clone(),
             warning: None,
@@ -312,7 +321,9 @@ pub(crate) fn role_model(configured: &str, models: &[ModelInfo], fallback: &str)
         },
         None => RoleModel {
             id: fallback.to_string(),
-            warning: Some(format!("no provider offers `{configured}` — using `{fallback}`")),
+            warning: Some(format!(
+                "no provider offers `{configured}` — using `{fallback}`"
+            )),
         },
     }
 }
@@ -326,8 +337,14 @@ pub(crate) fn unusable_role_models(app: &App) -> Vec<String> {
     let fallback = app.active_model.as_deref().unwrap_or_default();
     let configured = [
         ("[agent].scout_model", app.cfg.agent.scout_model.as_str()),
-        ("[agent].compact_model", app.cfg.agent.compact_model.as_str()),
-        ("[agent].suggest_model", app.cfg.agent.suggest_model.as_str()),
+        (
+            "[agent].compact_model",
+            app.cfg.agent.compact_model.as_str(),
+        ),
+        (
+            "[agent].suggest_model",
+            app.cfg.agent.suggest_model.as_str(),
+        ),
     ];
     configured
         .into_iter()
@@ -490,7 +507,11 @@ pub(crate) fn request_compaction(app: &mut App) -> bool {
     }
     let before = app.context_tokens;
     begin_compaction(app, "compacting context on request…".to_string());
-    tracing::info!(messages = app.history.len(), tokens = before, "/compact requested");
+    tracing::info!(
+        messages = app.history.len(),
+        tokens = before,
+        "/compact requested"
+    );
     true
 }
 
@@ -572,11 +593,16 @@ mod tests {
         // Too short: the recent tail is kept whole, so there is nothing older to summarize.
         assert!(!request_compaction(&mut app));
         assert!(
-            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("nothing to compact")),
+            app.status_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("nothing to compact")),
             "{:?}",
             app.status_msg.as_ref().map(|(m, _)| m)
         );
-        assert!(!app.compact_pending, "a refused compaction must not block turns");
+        assert!(
+            !app.compact_pending,
+            "a refused compaction must not block turns"
+        );
 
         // A running turn owns `app.history` (it was moved into the agent task): summarizing this copy would
         // describe something stale and then replace it when the answer lands.
@@ -584,7 +610,9 @@ mod tests {
         app.generating = true;
         assert!(!request_compaction(&mut app));
         assert!(
-            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("turn is running")),
+            app.status_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("turn is running")),
             "{:?}",
             app.status_msg.as_ref().map(|(m, _)| m)
         );
@@ -595,7 +623,9 @@ mod tests {
         app.compact_pending = true;
         assert!(!request_compaction(&mut app));
         assert!(
-            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("already running")),
+            app.status_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("already running")),
             "{:?}",
             app.status_msg.as_ref().map(|(m, _)| m)
         );
@@ -620,7 +650,10 @@ mod tests {
         app.models = vec![mi("qwen4", false, Some(262_144)), mi("gpt-4o", true, None)];
         app.active_model = Some("qwen4".into());
 
-        assert!(unusable_role_models(&app).is_empty(), "defaults are all unset");
+        assert!(
+            unusable_role_models(&app).is_empty(),
+            "defaults are all unset"
+        );
 
         app.cfg.agent.scout_model = "tiny-scout".into(); // not offered anywhere
         app.cfg.agent.compact_model = "gpt-4o".into(); // fine
@@ -635,7 +668,10 @@ mod tests {
         app.cfg.agent.suggest_model = "copilot-only".into();
         let warns = unusable_role_models(&app);
         assert_eq!(warns.len(), 2, "{warns:?}");
-        assert!(warns.iter().any(|w| w.contains("chat completions")), "{warns:?}");
+        assert!(
+            warns.iter().any(|w| w.contains("chat completions")),
+            "{warns:?}"
+        );
     }
 
     /// Roles exist so cheap jobs need not use the model you converse in — but only when a provider can
@@ -656,15 +692,29 @@ mod tests {
         // Configured and offered → used as-is (by id or by the display name the picker shows).
         for name in ["gpt-4o", "Qwen 4 30B"] {
             let r = role_model(name, &[local.clone(), copilot_ok.clone()], "qwen4");
-            assert_eq!(r.id, if name == "Qwen 4 30B" { "qwen4" } else { "gpt-4o" }, "{name}");
+            assert_eq!(
+                r.id,
+                if name == "Qwen 4 30B" {
+                    "qwen4"
+                } else {
+                    "gpt-4o"
+                },
+                "{name}"
+            );
             assert!(r.warning.is_none(), "{name}: {r:?}");
         }
 
         // Listed but cannot serve chat completions → fall back and say why, rather than 400 mid-job.
-        let r = role_model("copilot-completion-only", &[local.clone(), completion_only], "qwen4");
+        let r = role_model(
+            "copilot-completion-only",
+            &[local.clone(), completion_only],
+            "qwen4",
+        );
         assert_eq!(r.id, "qwen4");
         assert!(
-            r.warning.as_deref().is_some_and(|w| w.contains("chat completions")),
+            r.warning
+                .as_deref()
+                .is_some_and(|w| w.contains("chat completions")),
             "{:?}",
             r.warning
         );
@@ -673,7 +723,9 @@ mod tests {
         let r = role_model("no-such-model", &[local.clone()], "qwen4");
         assert_eq!(r.id, "qwen4");
         assert!(
-            r.warning.as_deref().is_some_and(|w| w.contains("no provider offers")),
+            r.warning
+                .as_deref()
+                .is_some_and(|w| w.contains("no provider offers")),
             "{:?}",
             r.warning
         );
@@ -681,7 +733,10 @@ mod tests {
         // Nothing discovered at all: no basis to contradict the user, so the name is sent as configured.
         let r = role_model("gpt-4o", &[], "qwen4");
         assert_eq!(r.id, "gpt-4o");
-        assert!(r.warning.is_none(), "an empty listing must not produce a warning: {r:?}");
+        assert!(
+            r.warning.is_none(),
+            "an empty listing must not produce a warning: {r:?}"
+        );
     }
 
     #[test]

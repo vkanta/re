@@ -98,9 +98,11 @@ pub(super) fn long_transcript(n: usize) -> Vec<Block> {
                 Some((10, 2)),
             ),
             _ => Block::Thinking {
-                text: format!("reasoning step {i}: {}", "consider the options and ".repeat(20)),
+                text: format!(
+                    "reasoning step {i}: {}",
+                    "consider the options and ".repeat(20)
+                ),
             },
         })
         .collect()
 }
-

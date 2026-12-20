@@ -621,7 +621,12 @@ fn sse_data_payload(line: &str) -> Result<Option<String>> {
 fn parse_chunk(data: &str) -> Result<Vec<ChunkEvent>> {
     let v: Value = serde_json::from_str(data).with_context(|| format!("bad SSE json: {data}"))?;
     let mut out = usage_events(&v);
-    for choice in v.get("choices").and_then(Value::as_array).into_iter().flatten() {
+    for choice in v
+        .get("choices")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         out.extend(choice_events(choice));
     }
     Ok(out)
@@ -634,8 +639,14 @@ fn usage_events(v: &Value) -> Vec<ChunkEvent> {
     let Some(usage) = v.get("usage") else {
         return Vec::new();
     };
-    let p = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
-    let c = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let p = usage
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let c = usage
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     if p + c == 0 {
         return Vec::new(); // an empty block is not a report
     }
@@ -644,9 +655,16 @@ fn usage_events(v: &Value) -> Vec<ChunkEvent> {
         .or_else(|| usage.get("cached_tokens"))
         .and_then(Value::as_u64);
     if let Some(n) = cached {
-        tracing::info!(prompt = p, cached = n, "prompt cache: {n}/{p} prompt tokens cached");
+        tracing::info!(
+            prompt = p,
+            cached = n,
+            "prompt cache: {n}/{p} prompt tokens cached"
+        );
     }
-    vec![ChunkEvent::Done { finish_reason: None, usage: Some((p, c)) }]
+    vec![ChunkEvent::Done {
+        finish_reason: None,
+        usage: Some((p, c)),
+    }]
 }
 
 /// One choice's delta as events: the finish reason (if any), then answer/thinking text and tool-call
@@ -655,16 +673,27 @@ fn usage_events(v: &Value) -> Vec<ChunkEvent> {
 fn choice_events(choice: &Value) -> Vec<ChunkEvent> {
     let mut out = Vec::new();
     if let Some(fr) = choice.pointer("/finish_reason").and_then(Value::as_str) {
-        out.push(ChunkEvent::Done { finish_reason: Some(fr.to_string()), usage: None });
+        out.push(ChunkEvent::Done {
+            finish_reason: Some(fr.to_string()),
+            usage: None,
+        });
     }
     let Some(delta) = choice.get("delta") else {
         return out;
     };
-    if let Some(t) = delta.get("content").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+    if let Some(t) = delta
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+    {
         out.push(ChunkEvent::Token(t.to_string()));
     }
     for field in ["reasoning_content", "thinking", "reasoning_text"] {
-        if let Some(t) = delta.get(field).and_then(Value::as_str).filter(|t| !t.is_empty()) {
+        if let Some(t) = delta
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+        {
             out.push(ChunkEvent::Reasoning(t.to_string()));
             break;
         }
@@ -684,7 +713,10 @@ fn tool_call_deltas(delta: &Value) -> Vec<ChunkEvent> {
         .map(|tc| ChunkEvent::ToolCallDelta {
             index: tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
             id: tc.get("id").and_then(Value::as_str).map(str::to_string),
-            name: tc.pointer("/function/name").and_then(Value::as_str).map(str::to_string),
+            name: tc
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             arguments: tc
                 .pointer("/function/arguments")
                 .and_then(Value::as_str)
@@ -1003,13 +1035,30 @@ mod tests {
 
         // [DONE] present → Done
         let mut done = src(source("data: [DONE]\n\n"));
-        assert!(done.next_event(&AtomicBool::new(false)).await.unwrap().is_none());
+        assert!(
+            done.next_event(&AtomicBool::new(false))
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(done.end(), StreamEnd::Done);
 
         // body ends with no marker → Eof (a truncated answer, not a finished one)
-        let mut eof = src(source("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"));
-        assert!(eof.next_event(&AtomicBool::new(false)).await.unwrap().is_some());
-        assert!(eof.next_event(&AtomicBool::new(false)).await.unwrap().is_none());
+        let mut eof = src(source(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+        ));
+        assert!(
+            eof.next_event(&AtomicBool::new(false))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            eof.next_event(&AtomicBool::new(false))
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(eof.end(), StreamEnd::Eof);
 
         // cancel seen before any data → Cancelled, and the buffered events still drain first
@@ -1185,7 +1234,13 @@ mod tests {
             max_tokens: None,
         };
         let mut src = client
-            .chat_stream("m", &[json!({"role":"user","content":"x"})], &[], &params, None)
+            .chat_stream(
+                "m",
+                &[json!({"role":"user","content":"x"})],
+                &[],
+                &params,
+                None,
+            )
             .await
             .expect("chat_stream");
         let cancel = std::sync::Arc::new(AtomicBool::new(false));

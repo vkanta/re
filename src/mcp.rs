@@ -210,7 +210,11 @@ fn drain_stderr(stderr: tokio::process::ChildStderr, name: String) {
 }
 
 /// Forward queued requests to the server's stdin; a failed write means it is gone.
-fn spawn_writer(stdin: tokio::process::ChildStdin, mut rx: mpsc::UnboundedReceiver<Vec<u8>>, inner: Arc<Inner>) {
+fn spawn_writer(
+    stdin: tokio::process::ChildStdin,
+    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    inner: Arc<Inner>,
+) {
     tokio::spawn(async move {
         use tokio::io::AsyncWriteExt;
         let mut stdin = stdin;
@@ -279,7 +283,10 @@ async fn handshake(server: &Arc<McpServer>, name: &str) -> Result<()> {
         "capabilities": {},
         "clientInfo": { "name": "re", "version": env!("CARGO_PKG_VERSION") },
     });
-    let result = match server.request("initialize", params.clone(), INIT_PROBE_TIMEOUT).await {
+    let result = match server
+        .request("initialize", params.clone(), INIT_PROBE_TIMEOUT)
+        .await
+    {
         Ok(v) => Ok(v),
         Err(e) => {
             tracing::debug!(server = %name, "ndjson initialize unanswered ({e:#}); retrying with Content-Length framing");

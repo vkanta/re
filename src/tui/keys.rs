@@ -662,7 +662,10 @@ mod tests {
 
         app.input.set_text("/plan");
         submit_input(&mut app).await;
-        assert!(app.plan_mode, "/plan must toggle plan mode through the real key path");
+        assert!(
+            app.plan_mode,
+            "/plan must toggle plan mode through the real key path"
+        );
 
         app.input.set_text("/build");
         submit_input(&mut app).await;
@@ -684,7 +687,10 @@ mod tests {
 
         // `/compact` summarizes and swaps history without starting a turn, so it belongs here too.
         app.input.set_text("/compact");
-        assert!(slash_command(&mut app).is_some(), "/compact is handled here");
+        assert!(
+            slash_command(&mut app).is_some(),
+            "/compact is handled here"
+        );
 
         for cmd in ["/plan", "/build", "/continue", "/clear"] {
             let mut app = app_with(vec![], false);
@@ -693,7 +699,11 @@ mod tests {
                 slash_command(&mut app).is_none(),
                 "{cmd} belongs to start_turn, not here"
             );
-            assert_eq!(app.input.text(), cmd, "the input is left untouched for send_turn");
+            assert_eq!(
+                app.input.text(),
+                cmd,
+                "the input is left untouched for send_turn"
+            );
         }
 
         // An unknown command is not ours either — it goes out as a prompt.

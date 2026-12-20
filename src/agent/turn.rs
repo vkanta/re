@@ -60,7 +60,9 @@ fn is_transport_failure(e: &anyhow::Error) -> bool {
 
 /// True when the failure is an HTTP verdict that may succeed on a second send (see `RETRYABLE_STATUSES`).
 fn is_retryable_status(e: &anyhow::Error) -> bool {
-    e.chain().filter_map(|c| c.downcast_ref::<crate::openai::HttpRejection>()).any(|r| RETRYABLE_STATUSES.contains(&r.code))
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<crate::openai::HttpRejection>())
+        .any(|r| RETRYABLE_STATUSES.contains(&r.code))
 }
 
 /// End a turn: roll the conversation back to its last safe point (the `safe_len` bookkeeping in
@@ -76,7 +78,10 @@ fn end_turn(
     msg: String,
 ) {
     history.truncate(safe_len);
-    let _ = tx.send(AgentEvent::Note(kind, format!("{msg}{}", kept_hint(rounds))));
+    let _ = tx.send(AgentEvent::Note(
+        kind,
+        format!("{msg}{}", kept_hint(rounds)),
+    ));
 }
 
 /// " — 3 tool rounds done and kept; send `continue` to pick up from there", or nothing when the
@@ -209,7 +214,12 @@ pub(super) async fn complete_oneshot(
             bail!("{what} failed after {attempt} attempts: {last}");
         }
         let delay = retry_backoff(attempt);
-        tracing::info!(what, attempt, "stream failed ({last}); retrying in {}s", delay.as_secs());
+        tracing::info!(
+            what,
+            attempt,
+            "stream failed ({last}); retrying in {}s",
+            delay.as_secs()
+        );
         tokio::time::sleep(delay).await;
     }
 }
@@ -279,7 +289,11 @@ impl TurnState {
             NoteKind::Info,
             "cancelled".into(),
         );
-        Step::Done(Ok((std::mem::take(&mut self.history), self.last_usage, None)))
+        Step::Done(Ok((
+            std::mem::take(&mut self.history),
+            self.last_usage,
+            None,
+        )))
     }
 
     /// End the turn on a failure whose retries are spent: one log line with the context needed to
@@ -293,7 +307,11 @@ impl TurnState {
             NoteKind::Error,
             msg,
         );
-        Step::Done(Ok((std::mem::take(&mut self.history), self.last_usage, None)))
+        Step::Done(Ok((
+            std::mem::take(&mut self.history),
+            self.last_usage,
+            None,
+        )))
     }
 
     /// [`TurnState::failed`] for a stream that died: names the phase, how far it got and the prompt size.
@@ -486,9 +504,7 @@ impl Agent {
             match retry_stream(tx, cancel, &err, deltas, &mut st.attempt).await {
                 Retry::Again => return Step::Again,
                 Retry::Cancelled => return st.cancelled(tx),
-                Retry::GiveUp => {
-                    return st.gave_up(tx, "stream", &err, call.chunks, deltas)
-                }
+                Retry::GiveUp => return st.gave_up(tx, "stream", &err, call.chunks, deltas),
             }
         }
 
@@ -609,11 +625,7 @@ impl Agent {
                 NoteKind::Info,
                 format!("cancelled{}", kept_hint(st.rounds)),
             ));
-            return Step::Done(Ok((
-                std::mem::take(&mut st.history),
-                st.last_usage,
-                None,
-            )));
+            return Step::Done(Ok((std::mem::take(&mut st.history), st.last_usage, None)));
         }
 
         st.last_usage = turn.usage.or(st.last_usage);
@@ -636,7 +648,6 @@ impl Agent {
         let timing = turn_timing(&st.samples);
         Step::Done(Ok((std::mem::take(&mut st.history), st.last_usage, timing)))
     }
-
 
     /// Run every tool call one assistant message asked for and append their results to `history`.
     /// Returns `true` when Esc stopped it part-way — then the round is incomplete and the caller
@@ -669,7 +680,10 @@ impl Agent {
                 args_preview,
             });
 
-            if let Some(refusal) = plan_mode.then(|| self.plan_mode_refusal(call_name)).flatten() {
+            if let Some(refusal) = plan_mode
+                .then(|| self.plan_mode_refusal(call_name))
+                .flatten()
+            {
                 let _ = tx.send(AgentEvent::ToolDone {
                     ok: false,
                     summary: "blocked in plan mode".into(),
@@ -685,7 +699,11 @@ impl Agent {
             }
 
             let outcome = match serde_json::from_str::<Value>(call_args) {
-                Ok(args) => self.tools.run_with_cancel(call_name, &args, cancel.clone()).await,
+                Ok(args) => {
+                    self.tools
+                        .run_with_cancel(call_name, &args, cancel.clone())
+                        .await
+                }
                 Err(e) => crate::tools::ToolOutcome {
                     ok: false,
                     output: format!("error: tool arguments are not valid JSON ({e})"),
@@ -1095,11 +1113,19 @@ mod tests {
         };
         assert!(is_transport_failure(&err), "{err:#}");
         // A 400 is the server's verdict on this exact request: final, never re-sent.
-        let rejection: anyhow::Error = crate::openai::HttpRejection { code: 400, body: "no".into() }.into();
+        let rejection: anyhow::Error = crate::openai::HttpRejection {
+            code: 400,
+            body: "no".into(),
+        }
+        .into();
         assert!(!is_retryable_status(&rejection), "4xx must not be re-sent");
         // …while the statuses a proxy or restarting server returns are.
         for code in [408u16, 425, 429, 502, 503, 504] {
-            let e: anyhow::Error = crate::openai::HttpRejection { code, body: "later".into() }.into();
+            let e: anyhow::Error = crate::openai::HttpRejection {
+                code,
+                body: "later".into(),
+            }
+            .into();
             assert!(is_retryable_status(&e), "{code} should be retried");
         }
         // A plain message carrying neither a reqwest error nor a typed rejection is not retryable.
@@ -1125,14 +1151,15 @@ mod tests {
                         return;
                     }
                     let body = concat!(
-                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"search","arguments":""}}]},"index":0}]}"#, "\n\n",
-                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pattern\":\"fn main\"}"}}]}}]}"#, "\n\n",
-                        r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"index":0}"#, "\n\n",
+                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"search","arguments":""}}]},"index":0}]}"#,
+                        "\n\n",
+                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pattern\":\"fn main\"}"}}]}}]}"#,
+                        "\n\n",
+                        r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"index":0}"#,
+                        "\n\n",
                         "data: [DONE]\n\n"
                     );
-                    let _ = sock
-                        .write_all(format!("{SSE_HEAD}{body}").as_bytes())
-                        .await;
+                    let _ = sock.write_all(format!("{SSE_HEAD}{body}").as_bytes()).await;
                     let _ = sock.shutdown().await;
                 });
             }
@@ -1205,10 +1232,18 @@ mod tests {
 
         assert_eq!(conns.load(Ordering::Relaxed), STREAM_MAX_ATTEMPTS);
         assert!(
-            has_note(&notes, NoteKind::Error, "closed the connection before finishing"),
+            has_note(
+                &notes,
+                NoteKind::Error,
+                "closed the connection before finishing"
+            ),
             "{notes:?}"
         );
-        assert_eq!(history.len(), 1, "the truncated answer must not be committed");
+        assert_eq!(
+            history.len(),
+            1,
+            "the truncated answer must not be committed"
+        );
     }
 
     #[test]
@@ -1244,7 +1279,10 @@ mod tests {
         assert_eq!(history[2].get("role").and_then(Value::as_str), Some("tool"));
         // The server stopped answering entirely, so this is the connect-phase failure — same rule,
         // same rollback target.
-        assert!(has_note(&notes, NoteKind::Error, "connection failed"), "{notes:?}");
+        assert!(
+            has_note(&notes, NoteKind::Error, "connection failed"),
+            "{notes:?}"
+        );
         assert!(
             has_note(&notes, NoteKind::Error, "1 tool round done and kept"),
             "the note must say what survived: {notes:?}"
@@ -1259,12 +1297,8 @@ mod tests {
         // about, and `a_late_drop_earns_more_tries_than_a_call_that_never_answered` covers the rule
         // itself without the waits.
         let (url, conns) = late_drop_server((LATE_DROP_DELTAS as usize) + 8).await;
-        let (history, notes) = drive(
-            &url,
-            "late-drop-budget",
-            Arc::new(AtomicBool::new(false)),
-        )
-        .await;
+        let (history, notes) =
+            drive(&url, "late-drop-budget", Arc::new(AtomicBool::new(false))).await;
 
         assert_eq!(
             conns.load(Ordering::Relaxed),
@@ -1276,7 +1310,10 @@ mod tests {
             .filter(|(k, t)| *k == NoteKind::Info && t.contains("retry"))
             .collect();
         assert_eq!(retries.len(), STREAM_MAX_ATTEMPTS_LATE - 1, "{notes:?}");
-        assert!(has_note(&notes, NoteKind::Error, "stream failed"), "{notes:?}");
+        assert!(
+            has_note(&notes, NoteKind::Error, "stream failed"),
+            "{notes:?}"
+        );
         // Nothing was committed in this turn (no tool round), so history is just the prompt.
         assert_eq!(history.len(), 1);
     }
@@ -1310,9 +1347,12 @@ mod tests {
                         return;
                     }
                     let body = concat!(
-                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w1","function":{"name":"write","arguments":""}}]},"index":0}]}"#, "\n\n",
-                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"pwned.txt\",\"content\":\"nope\"}"}}]}}]}"#, "\n\n",
-                        r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"index":0}"#, "\n\n",
+                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w1","function":{"name":"write","arguments":""}}]},"index":0}]}"#,
+                        "\n\n",
+                        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"pwned.txt\",\"content\":\"nope\"}"}}]}}]}"#,
+                        "\n\n",
+                        r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"index":0}"#,
+                        "\n\n",
                         "data: [DONE]\n\n"
                     );
                     let _ = sock.write_all(format!("{SSE_HEAD}{body}").as_bytes()).await;
@@ -1329,9 +1369,18 @@ mod tests {
             Arc::new(Registry::new(root.clone(), &[])),
         );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let cfg = TurnConfig { plan_mode: true, ..test_cfg() };
+        let cfg = TurnConfig {
+            plan_mode: true,
+            ..test_cfg()
+        };
         agent
-            .run_turn(vec![], "write a file", &cfg, tx, Arc::new(AtomicBool::new(false)))
+            .run_turn(
+                vec![],
+                "write a file",
+                &cfg,
+                tx,
+                Arc::new(AtomicBool::new(false)),
+            )
             .await
             .unwrap();
 
@@ -1341,11 +1390,17 @@ mod tests {
         );
         let mut blocked = false;
         while let Ok(ev) = rx.try_recv() {
-            if let AgentEvent::ToolDone { ok: false, summary, .. } = ev {
+            if let AgentEvent::ToolDone {
+                ok: false, summary, ..
+            } = ev
+            {
                 blocked |= summary.contains("plan mode");
             }
         }
-        assert!(blocked, "the refused call must be reported as blocked in plan mode");
+        assert!(
+            blocked,
+            "the refused call must be reported as blocked in plan mode"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -1361,18 +1416,29 @@ mod tests {
         let all: Vec<String> = agent
             .tool_specs(false)
             .iter()
-            .filter_map(|s| s.pointer("/function/name").and_then(Value::as_str).map(str::to_string))
+            .filter_map(|s| {
+                s.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
             .collect();
         assert!(all.iter().any(|n| n == "edit") && all.iter().any(|n| n == "bash"));
 
         let planned: Vec<String> = agent
             .tool_specs(true)
             .iter()
-            .filter_map(|s| s.pointer("/function/name").and_then(Value::as_str).map(str::to_string))
+            .filter_map(|s| {
+                s.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
             .collect();
         assert_eq!(planned, PLAN_MODE_TOOLS.to_vec(), "plan mode's tool list");
         for forbidden in ["write", "edit", "bash", "task"] {
-            assert!(!planned.iter().any(|n| n == forbidden), "{forbidden} must not be offered");
+            assert!(
+                !planned.iter().any(|n| n == forbidden),
+                "{forbidden} must not be offered"
+            );
         }
     }
 
@@ -1396,16 +1462,9 @@ mod tests {
         let llm = LlmClient::new(&url, "");
         let messages = vec![json!({ "role": "user", "content": "summarise" })];
 
-        let turn = complete_oneshot(
-            &llm,
-            "m",
-            &messages,
-            &test_cfg().params,
-            None,
-            "compaction",
-        )
-        .await
-        .expect("the retry should have succeeded");
+        let turn = complete_oneshot(&llm, "m", &messages, &test_cfg().params, None, "compaction")
+            .await
+            .expect("the retry should have succeeded");
 
         assert_eq!(conns.load(Ordering::Relaxed), 2, "one failure + one retry");
         assert_eq!(turn.content, "a summary");

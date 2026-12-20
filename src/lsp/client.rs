@@ -456,7 +456,10 @@ mod provider_tests {
         let nested = json!({ "textDocument": { "documentSymbolProvider": true } });
         assert!(provider_supported(&nested, "documentSymbolProvider"));
         // an explicit false or a null is not support, in either spelling
-        assert!(!provider_supported(&json!({ "definitionProvider": false }), "definitionProvider"));
+        assert!(!provider_supported(
+            &json!({ "definitionProvider": false }),
+            "definitionProvider"
+        ));
         assert!(!provider_supported(
             &json!({ "textDocument": { "hoverProvider": null } }),
             "hoverProvider"

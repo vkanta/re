@@ -3,8 +3,8 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::compact::{render_history_for_summary, role_of, truncate_chars};
 use super::Agent;
+use super::compact::{render_history_for_summary, role_of, truncate_chars};
 use crate::openai::{ReasoningEffort, SamplingParams};
 
 /// System prompt for the as-you-type prompt continuation request.

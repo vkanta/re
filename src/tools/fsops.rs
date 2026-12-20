@@ -192,7 +192,10 @@ pub(super) fn do_edit(root: &Path, args: &Value) -> Result<(String, Option<Strin
         .get("replace_all")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let near_line = args.get("near_line").and_then(Value::as_u64).map(|n| n as usize);
+    let near_line = args
+        .get("near_line")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
 
     if old_string.is_empty() {
         bail!("old_string is empty");
@@ -210,12 +213,9 @@ pub(super) fn do_edit(root: &Path, args: &Value) -> Result<(String, Option<Strin
 
     let new_content = match &found {
         edit_anchor::Plan::All(_) => content.replace(old_string, new_string),
-        edit_anchor::Plan::One { start, end, .. } => format!(
-            "{}{}{}",
-            &content[..*start],
-            new_string,
-            &content[*end..]
-        ),
+        edit_anchor::Plan::One { start, end, .. } => {
+            format!("{}{}{}", &content[..*start], new_string, &content[*end..])
+        }
     };
 
     std::fs::write(&path, new_content.as_bytes())

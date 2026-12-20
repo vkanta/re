@@ -204,7 +204,10 @@ impl LspManager {
         provider: &str,
         params: Value,
         timeout: Duration,
-    ) -> anyhow::Result<(Value, Option<Duration> /* how long the server has been up */)> {
+    ) -> anyhow::Result<(
+        Value,
+        Option<Duration>, /* how long the server has been up */
+    )> {
         let (client, _freshly_started) = self.client_with_status(path).await.ok_or_else(|| {
             anyhow::anyhow!(
                 "no language server is available for {} (check [lsp] and that its binary is on PATH)",
@@ -216,14 +219,21 @@ impl LspManager {
         }
         // Best effort: a server that cannot open the file may still answer from disk.
         let _ = client.sync_file(path).await;
-        let age = self.started_at.lock().await.get(client.name()).map(|t| t.elapsed());
+        let age = self
+            .started_at
+            .lock()
+            .await
+            .get(client.name())
+            .map(|t| t.elapsed());
         Ok((client.request(method, params, timeout).await?, age))
     }
 
     /// True when the server for `path` started within [`COLD_START_WINDOW`] — young enough that an
     /// empty answer usually means "still indexing" rather than "not there".
     pub async fn is_cold(&self, path: &Path) -> bool {
-        let Some(client) = self.client_for(path).await else { return false };
+        let Some(client) = self.client_for(path).await else {
+            return false;
+        };
         match self.started_at.lock().await.get(client.name()) {
             Some(t) => t.elapsed() < COLD_START_WINDOW,
             None => false,
@@ -272,7 +282,10 @@ impl LspManager {
             match start_server(spec, &self.root, self.subs.clone()).await {
                 Ok(c) => {
                     map.insert(spec.name.clone(), c.clone());
-                    self.started_at.lock().await.insert(spec.name.clone(), std::time::Instant::now());
+                    self.started_at
+                        .lock()
+                        .await
+                        .insert(spec.name.clone(), std::time::Instant::now());
                     tracing::info!(server = %spec.name, "lsp started");
                     self.notify_subs(); // new row appears in the sidebar now
                     return Some((c, true));

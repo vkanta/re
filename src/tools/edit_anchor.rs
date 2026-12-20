@@ -39,7 +39,10 @@ pub(super) fn plan(
     replace_all: bool,
 ) -> Result<Plan> {
     if let Some(line) = near_line.filter(|l| *l > total_lines(content)) {
-        bail!("near_line {line} is past the end of the file ({} lines)", total_lines(content));
+        bail!(
+            "near_line {line} is past the end of the file ({} lines)",
+            total_lines(content)
+        );
     }
     let exact = exact_spans(content, old);
     if !exact.is_empty() {
@@ -57,13 +60,9 @@ pub(super) fn plan(
                 line_list(content, &exact)
             )
         };
-        return pick(
-            content,
-            &exact,
-            near_line,
-            &ambiguous,
-            |i| one(content, exact[i], false),
-        );
+        return pick(content, &exact, near_line, &ambiguous, |i| {
+            one(content, exact[i], false)
+        });
     }
 
     let loose = loose_spans(content, old);
@@ -85,13 +84,9 @@ pub(super) fn plan(
             line_list(content, &loose)
         )
     };
-    pick(
-        content,
-        &loose,
-        near_line,
-        &ambiguous,
-        |i| one(content, loose[i], true),
-    )
+    pick(content, &loose, near_line, &ambiguous, |i| {
+        one(content, loose[i], true)
+    })
 }
 
 fn one(content: &str, s: Span, loose: bool) -> Plan {
@@ -244,7 +239,9 @@ mod tests {
     /// Shape of a plan without spelling out its fields: `one@2`, `one-loose@3`, `all 4`.
     fn shape(p: &Plan) -> String {
         match p {
-            Plan::One { line, loose, .. } => format!("{}@{line}", if *loose { "one-loose" } else { "one" }),
+            Plan::One { line, loose, .. } => {
+                format!("{}@{line}", if *loose { "one-loose" } else { "one" })
+            }
             Plan::All(n) => format!("all {n}"),
         }
     }
@@ -263,7 +260,10 @@ mod tests {
         let e = plan(c, "x", None, false).unwrap_err().to_string();
         assert!(e.contains("matches 2 times"), "{e}");
         assert!(e.contains("1, 2"), "candidate lines must be named: {e}");
-        assert!(e.contains("near_line"), "the hint must name the escape hatch: {e}");
+        assert!(
+            e.contains("near_line"),
+            "the hint must name the escape hatch: {e}"
+        );
 
         // replace_all takes every one; an anchor picks the closest instead
         assert_eq!(plan(c, "x", None, true).unwrap(), Plan::All(2));
@@ -313,12 +313,17 @@ mod tests {
         assert!(e.contains("whitespace is ignored"), "{e}");
         assert!(e.contains("2, 5"), "candidate lines must be named: {e}");
         // anchored, it resolves to the nearer one
-        assert_eq!(shape(&plan(c, "  x();", Some(5), false).unwrap()), "one-loose@5");
+        assert_eq!(
+            shape(&plan(c, "  x();", Some(5), false).unwrap()),
+            "one-loose@5"
+        );
     }
 
     #[test]
     fn a_missing_fragment_says_both_attempts_failed() {
-        let e = plan("fn a() {}", "fn b() {}", None, false).unwrap_err().to_string();
+        let e = plan("fn a() {}", "fn b() {}", None, false)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("neither exactly nor ignoring whitespace"), "{e}");
     }
 

@@ -163,7 +163,6 @@ fn continue_target(app: &mut App) -> Option<&'static str> {
     Some("continue where you stopped")
 }
 
-
 /// Switch plan mode (`/plan` toggles, `/build` turns it off). Per run, not persisted: a mode that survived a
 /// restart would be surprising. The change is written to the transcript as well as the status line, so the
 /// record of *why* a turn was read-only survives scrolling past it.
@@ -173,7 +172,12 @@ pub(crate) fn set_plan_mode(app: &mut App, on: bool, from_input: bool) -> bool {
     if app.plan_mode == on {
         // Say so rather than pretending something changed.
         app.status_msg = Some((
-            if on { "already in plan mode (/build to leave it)" } else { "not in plan mode — building" }.into(),
+            if on {
+                "already in plan mode (/build to leave it)"
+            } else {
+                "not in plan mode — building"
+            }
+            .into(),
             MsgKind::Info,
         ));
         return true;
@@ -189,7 +193,8 @@ pub(crate) fn set_plan_mode(app: &mut App, on: bool, from_input: bool) -> bool {
         "build mode — the model may edit files and run commands again"
     };
     app.status_msg = Some((note.into(), MsgKind::Info));
-    app.transcript.push(Block::Note(NoteKind::Info, note.to_string()));
+    app.transcript
+        .push(Block::Note(NoteKind::Info, note.to_string()));
     app.scroll = 0;
     app.at_bottom = true;
     true
@@ -356,23 +361,35 @@ mod tests {
     #[test]
     fn continue_resumes_only_when_there_is_something_to_resume() {
         let mut app = app_with(vec![], false);
-        assert_eq!(continue_target(&mut app), None, "a fresh session has nothing to continue");
+        assert_eq!(
+            continue_target(&mut app),
+            None,
+            "a fresh session has nothing to continue"
+        );
         assert!(
-            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("nothing to continue")),
+            app.status_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("nothing to continue")),
             "expected a note about having nothing to continue: {:?}",
             app.status_msg.as_ref().map(|(m, _)| m)
         );
 
         // With a conversation and nothing running, it hands back the nudge to send.
-        app.history.push(serde_json::json!({ "role": "user", "content": "hi" }));
-        assert_eq!(continue_target(&mut app), Some("continue where you stopped"));
+        app.history
+            .push(serde_json::json!({ "role": "user", "content": "hi" }));
+        assert_eq!(
+            continue_target(&mut app),
+            Some("continue where you stopped")
+        );
         assert!(app.status_msg.is_none());
 
         // A running turn (or a compaction) must not be interrupted by it.
         app.generating = true;
         assert_eq!(continue_target(&mut app), None);
         assert!(
-            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("still running")),
+            app.status_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("still running")),
             "expected a note about the running turn: {:?}",
             app.status_msg.as_ref().map(|(m, _)| m)
         );

@@ -255,8 +255,12 @@ pub(crate) async fn reconnect_copilot(app: &mut App) {
         return;
     }
     let mut llm = LlmClient::new(&app.cfg.server.url, &app.cfg.server.api_token)
-        .with_stream_idle(std::time::Duration::from_secs(app.cfg.server.stream_idle_secs))
-        .with_first_token(std::time::Duration::from_secs(app.cfg.server.first_token_secs));
+        .with_stream_idle(std::time::Duration::from_secs(
+            app.cfg.server.stream_idle_secs,
+        ))
+        .with_first_token(std::time::Duration::from_secs(
+            app.cfg.server.first_token_secs,
+        ));
     app.models.retain(|m| !m.via_copilot); // the old account's models go away with it
     app.copilot_ctx = None;
     app.copilot_github_api = None;

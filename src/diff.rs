@@ -123,22 +123,34 @@ fn events(ops: &[DiffOp], old_l: &[String], new_l: &[String]) -> Vec<Ev> {
         match op {
             DiffOp::Equal { .. } => {
                 for i in o0..o1 {
-                    evs.push(Ev::Ctx { old_i: i, new_i: n0 + (i - o0) });
+                    evs.push(Ev::Ctx {
+                        old_i: i,
+                        new_i: n0 + (i - o0),
+                    });
                 }
             }
             DiffOp::Delete { .. } | DiffOp::Replace { .. } => {
                 for i in o0..o1 {
-                    evs.push(Ev::Del { old_i: i, new_pos: n0.min(new_l.len()) });
+                    evs.push(Ev::Del {
+                        old_i: i,
+                        new_pos: n0.min(new_l.len()),
+                    });
                 }
                 if matches!(op, DiffOp::Replace { .. }) {
                     for i in n0..n1 {
-                        evs.push(Ev::Ins { new_i: i, old_pos: o1.min(old_l.len()) });
+                        evs.push(Ev::Ins {
+                            new_i: i,
+                            old_pos: o1.min(old_l.len()),
+                        });
                     }
                 }
             }
             DiffOp::Insert { .. } => {
                 for i in n0..n1 {
-                    evs.push(Ev::Ins { new_i: i, old_pos: o0.min(old_l.len()) });
+                    evs.push(Ev::Ins {
+                        new_i: i,
+                        old_pos: o0.min(old_l.len()),
+                    });
                 }
             }
         }

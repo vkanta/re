@@ -970,9 +970,20 @@ while True:
             args: vec![script.to_string_lossy().into_owned()],
         },
     );
-    let cfg = crate::config::LspConfig { enabled: true, commands: cmds };
+    let cfg = crate::config::LspConfig {
+        enabled: true,
+        commands: cmds,
+    };
     let mgr = std::sync::Arc::new(crate::lsp::LspManager::new(cfg, dir.clone()));
-    let mut reg = Registry::new(dir.clone(), &["lsp_definition".into(), "lsp_references".into(), "lsp_hover".into(), "lsp_symbols".into()]);
+    let mut reg = Registry::new(
+        dir.clone(),
+        &[
+            "lsp_definition".into(),
+            "lsp_references".into(),
+            "lsp_hover".into(),
+            "lsp_symbols".into(),
+        ],
+    );
     reg.set_lsp(Some(mgr));
     Some((reg, dir))
 }
@@ -990,21 +1001,44 @@ async fn language_server_queries_answer_through_the_tool_path() {
     .unwrap();
 
     // definition: the answer carries source, so a hit can be judged without another read
-    let d = reg.run("lsp_definition", &json!({ "path": "q.rs", "line": 2 })).await;
+    let d = reg
+        .run("lsp_definition", &json!({ "path": "q.rs", "line": 2 }))
+        .await;
     assert!(d.ok, "{}", d.output);
-    assert_eq!(d.output.trim(), "q.rs:5: fn helper() -> u32 {", "{}", d.output);
+    assert_eq!(
+        d.output.trim(),
+        "q.rs:5: fn helper() -> u32 {",
+        "{}",
+        d.output
+    );
 
     // references: every use, in order
-    let r = reg.run("lsp_references", &json!({ "path": "q.rs", "line": 2 })).await;
-    assert!(r.ok && r.output.contains("q.rs:2:") && r.output.contains("q.rs:5:"), "{}", r.output);
+    let r = reg
+        .run("lsp_references", &json!({ "path": "q.rs", "line": 2 }))
+        .await;
+    assert!(
+        r.ok && r.output.contains("q.rs:2:") && r.output.contains("q.rs:5:"),
+        "{}",
+        r.output
+    );
 
     // hover: the server's markdown, passed through
-    let h = reg.run("lsp_hover", &json!({ "path": "q.rs", "line": 2 })).await;
-    assert!(h.ok && h.output.contains("**helper**") && h.output.contains("`fn helper() -> u32`"), "{}", h.output);
+    let h = reg
+        .run("lsp_hover", &json!({ "path": "q.rs", "line": 2 }))
+        .await;
+    assert!(
+        h.ok && h.output.contains("**helper**") && h.output.contains("`fn helper() -> u32`"),
+        "{}",
+        h.output
+    );
 
     // symbols: the file's outline, no position needed
     let s = reg.run("lsp_symbols", &json!({ "path": "q.rs" })).await;
-    assert!(s.ok && s.output.contains("helper") && s.output.contains("function"), "{}", s.output);
+    assert!(
+        s.ok && s.output.contains("helper") && s.output.contains("function"),
+        "{}",
+        s.output
+    );
 
     // a missing position is refused before any request goes out
     let e = reg.run("lsp_definition", &json!({ "path": "q.rs" })).await;
@@ -1017,7 +1051,9 @@ async fn language_server_queries_answer_through_the_tool_path() {
 #[tokio::test]
 #[ignore = "live language server — run with `cargo test -- --ignored`"]
 async fn language_server_queries_work_against_rust_analyzer() {
-    let Some(paths) = std::env::var_os("PATH") else { return };
+    let Some(paths) = std::env::var_os("PATH") else {
+        return;
+    };
     let ra = std::env::split_paths(&paths)
         .map(|d| d.join("rust-analyzer"))
         .find(|p| p.is_file());
@@ -1031,13 +1067,24 @@ async fn language_server_queries_work_against_rust_analyzer() {
     let mut cmds = std::collections::BTreeMap::new();
     cmds.insert(
         "rs".to_string(),
-        crate::config::LspServerCmd { command: ra.to_str().unwrap().to_string(), args: vec![] },
+        crate::config::LspServerCmd {
+            command: ra.to_str().unwrap().to_string(),
+            args: vec![],
+        },
     );
-    let cfg = crate::config::LspConfig { enabled: true, commands: cmds };
+    let cfg = crate::config::LspConfig {
+        enabled: true,
+        commands: cmds,
+    };
     let mgr = std::sync::Arc::new(crate::lsp::LspManager::new(cfg, root.clone()));
     let mut reg = Registry::new(
         root.clone(),
-        &["lsp_definition".into(), "lsp_references".into(), "lsp_hover".into(), "lsp_symbols".into()],
+        &[
+            "lsp_definition".into(),
+            "lsp_references".into(),
+            "lsp_hover".into(),
+            "lsp_symbols".into(),
+        ],
     );
     reg.set_lsp(Some(mgr));
 
@@ -1045,14 +1092,20 @@ async fn language_server_queries_work_against_rust_analyzer() {
     // navigation queries with nothing for several seconds while it loads the crate.
     let mut symbols = String::new();
     for _ in 0..30 {
-        symbols = reg.run("lsp_symbols", &json!({ "path": file })).await.output;
+        symbols = reg
+            .run("lsp_symbols", &json!({ "path": file }))
+            .await
+            .output;
         if symbols.contains("function plan") {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
     eprintln!("---- symbols ----\n{symbols}");
-    assert!(symbols.contains("function plan"), "outline never arrived: {symbols}");
+    assert!(
+        symbols.contains("function plan"),
+        "outline never arrived: {symbols}"
+    );
 
     // `plan` is declared here and called from fsops: definition must land on the declaration and
     // references must list a caller outside this file.
@@ -1062,29 +1115,80 @@ async fn language_server_queries_work_against_rust_analyzer() {
     // has no definition, and rust-analyzer answers those with an empty list.
     let text = std::fs::read_to_string(root.join(file)).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    let idx = lines.iter().position(|l| l.contains("struct Span")).expect("Span is declared here");
+    let idx = lines
+        .iter()
+        .position(|l| l.contains("struct Span"))
+        .expect("Span is declared here");
     let (line, column) = (idx + 1, lines[idx].find("Span").map_or(1, |c| c + 1));
 
     // A cold server answers nothing while it indexes; poll so the assertion is about rendering
     // against a real index rather than about how fast rust-analyzer warms up.
     let began = std::time::Instant::now();
-    let mut def = reg.run("lsp_definition", &json!({ "path": file, "line": line, "column": column })).await;
-    while def.output.starts_with("nothing found") && began.elapsed() < std::time::Duration::from_secs(40) {
+    let mut def = reg
+        .run(
+            "lsp_definition",
+            &json!({ "path": file, "line": line, "column": column }),
+        )
+        .await;
+    while def.output.starts_with("nothing found")
+        && began.elapsed() < std::time::Duration::from_secs(40)
+    {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        def = reg.run("lsp_definition", &json!({ "path": file, "line": line, "column": column })).await;
+        def = reg
+            .run(
+                "lsp_definition",
+                &json!({ "path": file, "line": line, "column": column }),
+            )
+            .await;
     }
-    eprintln!("---- definition after {:.1}s ----\n{}", began.elapsed().as_secs_f64(), def.output);
-    assert!(def.ok && !def.output.starts_with("nothing found"), "{}", def.output);
-    assert!(def.output.contains("edit_anchor.rs:"), "must point into the file: {}", def.output);
+    eprintln!(
+        "---- definition after {:.1}s ----\n{}",
+        began.elapsed().as_secs_f64(),
+        def.output
+    );
+    assert!(
+        def.ok && !def.output.starts_with("nothing found"),
+        "{}",
+        def.output
+    );
+    assert!(
+        def.output.contains("edit_anchor.rs:"),
+        "must point into the file: {}",
+        def.output
+    );
 
-    let hover = reg.run("lsp_hover", &json!({ "path": file, "line": line, "column": column })).await;
-    eprintln!("---- hover ----\n{}", hover.output.chars().take(300).collect::<String>());
-    assert!(hover.ok && !hover.output.starts_with("the server returned no"), "{}", hover.output);
+    let hover = reg
+        .run(
+            "lsp_hover",
+            &json!({ "path": file, "line": line, "column": column }),
+        )
+        .await;
+    eprintln!(
+        "---- hover ----\n{}",
+        hover.output.chars().take(300).collect::<String>()
+    );
+    assert!(
+        hover.ok && !hover.output.starts_with("the server returned no"),
+        "{}",
+        hover.output
+    );
 
     // references to `Span`: used by fsops and the tests, so more than this file's own hits
-    let refs = reg.run("lsp_references", &json!({ "path": file, "line": line, "column": column })).await;
-    eprintln!("---- references ----\n{}", refs.output.chars().take(400).collect::<String>());
-    assert!(refs.ok && refs.output.contains("edit_anchor.rs:"), "{}", refs.output);
+    let refs = reg
+        .run(
+            "lsp_references",
+            &json!({ "path": file, "line": line, "column": column }),
+        )
+        .await;
+    eprintln!(
+        "---- references ----\n{}",
+        refs.output.chars().take(400).collect::<String>()
+    );
+    assert!(
+        refs.ok && refs.output.contains("edit_anchor.rs:"),
+        "{}",
+        refs.output
+    );
 
     // whatever the index state, an empty answer must say it may still be indexing rather than
     // looking like a fact about the code
@@ -1121,16 +1225,15 @@ async fn edit_anchors_a_repeated_fragment_to_the_line_it_was_read_on() {
     let dir = tmpdir("edit-anchor");
     let reg = Registry::new(dir.path.clone(), &["edit".into()]);
     let f = dir.path.join("a.rs");
-    std::fs::write(
-        &f,
-        "fn a() {\n    go();\n}\nfn b() {\n    go();\n}\n",
-    )
-    .unwrap();
+    std::fs::write(&f, "fn a() {\n    go();\n}\nfn b() {\n    go();\n}\n").unwrap();
     let path = f.to_str().unwrap();
 
     // no anchor: refused, and the refusal names both candidates
     let e = reg
-        .run("edit", &json!({ "path": path, "old_string": "go();", "new_string": "stop();" }))
+        .run(
+            "edit",
+            &json!({ "path": path, "old_string": "go();", "new_string": "stop();" }),
+        )
         .await;
     assert!(!e.ok && e.output.contains("2, 5"), "{}", e.output);
 
@@ -1184,7 +1287,10 @@ async fn edit_forgives_indentation_drift_and_says_so() {
         e.output
     );
     let now = std::fs::read_to_string(&f).unwrap();
-    assert_eq!(now, "fn main() {\n    if !a {\n        stop();\n    }\n}\n", "{now}");
+    assert_eq!(
+        now, "fn main() {\n    if !a {\n        stop();\n    }\n}\n",
+        "{now}"
+    );
 }
 
 #[tokio::test]

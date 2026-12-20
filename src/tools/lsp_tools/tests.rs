@@ -6,9 +6,15 @@ use serde_json::json;
 #[test]
 fn positions_are_one_based_in_and_zero_based_out() {
     // read numbers lines from 1; the protocol counts from 0
-    assert_eq!(position(&json!({ "line": 12, "column": 5 })).unwrap(), json!({ "line": 11, "character": 4 }));
+    assert_eq!(
+        position(&json!({ "line": 12, "column": 5 })).unwrap(),
+        json!({ "line": 11, "character": 4 })
+    );
     // no column means the start of the line, not an error
-    assert_eq!(position(&json!({ "line": 3 })).unwrap(), json!({ "line": 2, "character": 0 }));
+    assert_eq!(
+        position(&json!({ "line": 3 })).unwrap(),
+        json!({ "line": 2, "character": 0 })
+    );
 
     let missing = position(&json!({})).unwrap_err();
     assert!(missing.contains("line"), "{missing}");
@@ -61,8 +67,14 @@ fn location_links_prefer_their_selection_range() {
 #[test]
 fn an_empty_answer_says_nothing_was_found() {
     let dir = std::env::temp_dir().join("re-lsp-tools-empty");
-    assert_eq!(format_locations(&dir, &json!([])), "nothing found at that position");
-    assert_eq!(format_locations(&dir, &Value::Null), "nothing found at that position");
+    assert_eq!(
+        format_locations(&dir, &json!([])),
+        "nothing found at that position"
+    );
+    assert_eq!(
+        format_locations(&dir, &Value::Null),
+        "nothing found at that position"
+    );
     // a location whose file cannot be read still shows where it is
     let missing = path_to_uri(std::path::Path::new("/definitely/not/here.rs"));
     let out = format_locations(
@@ -94,16 +106,28 @@ fn many_locations_are_capped_with_a_count() {
 #[test]
 fn hover_accepts_every_shape_the_protocol_defines() {
     // MarkupContent (the common one)
-    assert_eq!(format_hover(&json!({ "contents": { "kind": "markdown", "value": "**u32**" } })), "**u32**");
+    assert_eq!(
+        format_hover(&json!({ "contents": { "kind": "markdown", "value": "**u32**" } })),
+        "**u32**"
+    );
     // a bare string
-    assert_eq!(format_hover(&json!({ "contents": "fn go() -> u32" })), "fn go() -> u32");
+    assert_eq!(
+        format_hover(&json!({ "contents": "fn go() -> u32" })),
+        "fn go() -> u32"
+    );
     // an array of marked strings (signature + documentation)
     let arr = json!({ "contents": [ { "language": "rust", "value": "fn go()" }, "Docs here." ] });
     assert_eq!(format_hover(&arr), "fn go()\n\nDocs here.");
 
     // nothing usable is a sentence, not an empty result the model has to interpret
-    assert_eq!(format_hover(&json!({})), "the server returned no hover text");
-    assert_eq!(format_hover(&json!({ "contents": [] })), "nothing to show at that position");
+    assert_eq!(
+        format_hover(&json!({})),
+        "the server returned no hover text"
+    );
+    assert_eq!(
+        format_hover(&json!({ "contents": [] })),
+        "nothing to show at that position"
+    );
 }
 
 #[test]
@@ -146,8 +170,14 @@ fn flat_symbol_information_is_rendered_too() {
 
 #[test]
 fn a_file_with_no_symbols_says_so() {
-    assert_eq!(format_symbols(&json!([])), "the server reported no symbols for this file");
-    assert_eq!(format_symbols(&Value::Null), "the server reported no symbols for this file");
+    assert_eq!(
+        format_symbols(&json!([])),
+        "the server reported no symbols for this file"
+    );
+    assert_eq!(
+        format_symbols(&Value::Null),
+        "the server reported no symbols for this file"
+    );
     // a symbol without a name is skipped rather than printed as an empty row
     assert_eq!(
         format_symbols(&json!([{ "kind": 12 }])),
@@ -158,11 +188,16 @@ fn a_file_with_no_symbols_says_so() {
 #[test]
 fn the_outline_stops_at_its_cap() {
     let many: Vec<Value> = (0..MAX_SYMBOLS + 50)
-        .map(|i| json!({ "name": format!("s{i}"), "kind": 13, "range": { "start": { "line": i } } }))
+        .map(
+            |i| json!({ "name": format!("s{i}"), "kind": 13, "range": { "start": { "line": i } } }),
+        )
         .collect();
     let out = format_symbols(&json!(many));
     assert!(out.contains("stopped at"), "{out}");
-    assert!(!out.contains(&format!("s{}", MAX_SYMBOLS + 10)), "the cap must hold: {out}");
+    assert!(
+        !out.contains(&format!("s{}", MAX_SYMBOLS + 10)),
+        "the cap must hold: {out}"
+    );
 }
 
 #[test]
@@ -175,7 +210,11 @@ fn symbol_kinds_use_the_protocols_numbering() {
     assert_eq!(symbol_kind(12), "function");
     assert_eq!(symbol_kind(23), "struct");
     assert_eq!(symbol_kind(26), "type-param");
-    assert_eq!(symbol_kind(999), "symbol", "an unknown kind is a placeholder, not a number");
+    assert_eq!(
+        symbol_kind(999),
+        "symbol",
+        "an unknown kind is a placeholder, not a number"
+    );
 }
 
 #[test]
@@ -188,8 +227,15 @@ fn an_empty_json_value_is_not_mistaken_for_one_item() {
 
 #[test]
 fn source_lines_are_trimmed_and_clipped() {
-    assert_eq!(clip_line("    let x = 1;   ").as_deref(), Some("let x = 1;"));
-    assert_eq!(clip_line("   "), None, "a blank line adds nothing beside a location");
+    assert_eq!(
+        clip_line("    let x = 1;   ").as_deref(),
+        Some("let x = 1;")
+    );
+    assert_eq!(
+        clip_line("   "),
+        None,
+        "a blank line adds nothing beside a location"
+    );
     let long = clip_line(&"y".repeat(CONTEXT_LINE_CHARS + 10)).unwrap();
     assert!(long.ends_with('…') && long.chars().count() == CONTEXT_LINE_CHARS + 1);
 }
@@ -199,7 +245,13 @@ fn an_empty_answer_is_recognised_in_every_shape() {
     // locations: null, an empty list, or a list of entries with no uri at all
     assert!(is_empty_answer("lsp_definition", &Value::Null));
     assert!(is_empty_answer("lsp_definition", &json!([])));
-    assert!(is_empty_answer("lsp_references", &json!([{"range": {"start": {"line": 0}}}])), "no uri is not a location");
+    assert!(
+        is_empty_answer(
+            "lsp_references",
+            &json!([{"range": {"start": {"line": 0}}}])
+        ),
+        "no uri is not a location"
+    );
     assert!(!is_empty_answer(
         "lsp_definition",
         &json!([{"uri": "file:///x.rs", "range": {"start": {"line": 1, "character": 0}}}])
@@ -214,14 +266,26 @@ fn an_empty_answer_is_recognised_in_every_shape() {
     // answer, so they are not retried (the message says what came back)
     assert!(is_empty_answer("lsp_symbols", &json!([])));
     assert!(!is_empty_answer("lsp_symbols", &json!([{ "kind": 12 }])));
-    assert!(!is_empty_answer("lsp_symbols", &json!([{ "name": "go", "kind": 12 }])));
+    assert!(!is_empty_answer(
+        "lsp_symbols",
+        &json!([{ "name": "go", "kind": 12 }])
+    ));
 }
 
 #[test]
 fn only_the_four_known_queries_exist() {
-    for name in ["lsp_definition", "lsp_references", "lsp_hover", "lsp_symbols"] {
+    for name in [
+        "lsp_definition",
+        "lsp_references",
+        "lsp_hover",
+        "lsp_symbols",
+    ] {
         let q = Query::for_tool(name).unwrap_or_else(|| panic!("{name} must exist"));
-        assert!(q.method.starts_with("textDocument/"), "{} does not look like an LSP method", q.method);
+        assert!(
+            q.method.starts_with("textDocument/"),
+            "{} does not look like an LSP method",
+            q.method
+        );
     }
     assert!(Query::for_tool("lsp_rename").is_none());
     assert!(!Query::for_tool("lsp_symbols").unwrap().needs_position);

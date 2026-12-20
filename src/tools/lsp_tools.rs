@@ -149,8 +149,14 @@ async fn ask(
     query: &Query,
     params: &Value,
 ) -> anyhow::Result<(Value, Option<Duration>)> {
-    mgr.request_for(path, query.method, query.provider, params.clone(), QUERY_TIMEOUT)
-        .await
+    mgr.request_for(
+        path,
+        query.method,
+        query.provider,
+        params.clone(),
+        QUERY_TIMEOUT,
+    )
+    .await
 }
 
 /// Whether an answer carries nothing at all — the shape every server uses for "no", and also for
@@ -211,12 +217,17 @@ fn format_locations(root: &Path, answer: &Value) -> String {
 fn collect_locations(answer: &Value) -> Vec<(PathBuf, usize)> {
     let mut out = Vec::new();
     for v in as_items(answer) {
-        let uri = v.get("targetUri").or_else(|| v.get("uri")).and_then(Value::as_str);
+        let uri = v
+            .get("targetUri")
+            .or_else(|| v.get("uri"))
+            .and_then(Value::as_str);
         let range = v
             .get("targetSelectionRange")
             .or_else(|| v.get("selectionRange"))
             .or_else(|| v.get("range"));
-        let (Some(uri), Some(range)) = (uri, range) else { continue };
+        let (Some(uri), Some(range)) = (uri, range) else {
+            continue;
+        };
         let line = range
             .pointer("/start/line")
             .and_then(Value::as_u64)
@@ -236,7 +247,13 @@ fn source_line(
         let text = std::fs::read_to_string(path).ok();
         cache.insert(path.to_path_buf(), text);
     }
-    clip_line(cache.get(path)?.as_ref()?.lines().nth(line.checked_sub(1)?)?)
+    clip_line(
+        cache
+            .get(path)?
+            .as_ref()?
+            .lines()
+            .nth(line.checked_sub(1)?)?,
+    )
 }
 
 fn clip_line(line: &str) -> Option<String> {
@@ -282,9 +299,11 @@ fn format_hover(answer: &Value) -> String {
 fn collect_marked(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::String(s) => out.push(s.clone()),
-        Value::Array(items) => for i in items {
-            collect_marked(i, out);
-        },
+        Value::Array(items) => {
+            for i in items {
+                collect_marked(i, out);
+            }
+        }
         // MarkedString {language, value} or MarkupContent {kind, value}
         other => {
             if let Some(v) = other.get("value").and_then(Value::as_str) {
@@ -321,11 +340,15 @@ fn document_symbol(sym: &Value, depth: usize, out: &mut String) -> usize {
     let Some(name) = sym.get("name").and_then(Value::as_str) else {
         return 0;
     };
-    let line = ["/range/start/line", "/selectionRange/start/line", "/location/range/start/line"]
-        .iter()
-        .filter_map(|p| sym.pointer(p).and_then(Value::as_u64))
-        .next()
-        .map_or(0, |l| l as usize + 1);
+    let line = [
+        "/range/start/line",
+        "/selectionRange/start/line",
+        "/location/range/start/line",
+    ]
+    .iter()
+    .filter_map(|p| sym.pointer(p).and_then(Value::as_u64))
+    .next()
+    .map_or(0, |l| l as usize + 1);
     let detail = sym.get("detail").and_then(Value::as_str).unwrap_or("");
     out.push_str(&format!(
         "{}{line:>5}  {} {name}{}\n",

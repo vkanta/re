@@ -78,5 +78,4 @@ mod tests {
         );
         assert!(capped.ends_with(TRUNCATION_MARKER));
     }
-
 }

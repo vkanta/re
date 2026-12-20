@@ -180,7 +180,10 @@ mod tests {
         assert_eq!(target("lsp_definition", p).unwrap(), "src/agent.rs:150");
         assert_eq!(target("lsp_references", p).unwrap(), "src/agent.rs:150");
         assert_eq!(target("lsp_hover", r#"{"path": "a.rs"}"#).unwrap(), "a.rs");
-        assert_eq!(target("lsp_symbols", r#"{"path": "a.rs"}"#).unwrap(), "a.rs");
+        assert_eq!(
+            target("lsp_symbols", r#"{"path": "a.rs"}"#).unwrap(),
+            "a.rs"
+        );
     }
 
     #[test]
