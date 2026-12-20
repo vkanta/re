@@ -119,6 +119,10 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "resume after a failed or cancelled turn — finished work is kept",
             ),
             (
+                "/compact",
+                "summarize older context now to free space (auto-compaction waits for the threshold)",
+            ),
+            (
                 "/plan /build",
                 "plan mode on/off: read-only turns that propose changes, then back to building",
             ),

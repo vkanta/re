@@ -8,6 +8,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`/compact`**: summarize the older conversation on demand instead of waiting for auto-compaction to cross
+  its threshold. Refuses with a reason rather than doing nothing — while a turn runs (the history belongs to
+  that turn's task, so summarizing this copy would describe something stale), when one is already in flight, or
+  when the conversation is short enough that only the kept tail exists. This also makes good on the advice
+  `agent/compact.rs` was already giving: "no way back but `/compact` again" referred to a command that did not
+  exist until now.
 - **Model roles**: `[agent].compact_model` (summarising when compaction fires) and `[agent].suggest_model`
   (as-you-type continuation) join the existing `scout_model`, each defaulting to the selected model — cheap
   jobs need not use the model you converse in. A configured name no provider can serve falls back to the

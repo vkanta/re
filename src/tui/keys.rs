@@ -438,6 +438,12 @@ fn slash_command(app: &mut App) -> Option<Action> {
             open_next_diff(app);
             None
         }
+        // Compaction is a local job (it summarizes and swaps the history; no turn starts), but it needs the
+        // guards in `request_compaction`, which live with the rest of the compaction logic.
+        "compact" => {
+            super::models::request_compaction(app);
+            None
+        }
         "thinking" => {
             cycle_reasoning_effort(app);
             None
@@ -675,6 +681,10 @@ mod tests {
         let mut app = app_with(vec![], false);
         app.input.set_text("/help");
         assert!(slash_command(&mut app).is_some(), "/help is handled here");
+
+        // `/compact` summarizes and swaps history without starting a turn, so it belongs here too.
+        app.input.set_text("/compact");
+        assert!(slash_command(&mut app).is_some(), "/compact is handled here");
 
         for cmd in ["/plan", "/build", "/continue", "/clear"] {
             let mut app = app_with(vec![], false);

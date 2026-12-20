@@ -35,6 +35,7 @@ const INDEX_TTL: Duration = Duration::from_secs(10);
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("build", "leave plan mode: the model may edit files and run commands again"),
     ("clear", "clear the screen (conversation stays in context)"),
+    ("compact", "summarize older context now instead of waiting for the threshold"),
     ("continue", "resume after a failed or cancelled turn (keeps finished work)"),
     ("diff", "open the next file-edit diff (ctrl+d)"),
     ("help", "keys and commands (F1)"),
@@ -937,8 +938,8 @@ mod tests {
         let (mut c, _t) = comp_with(&[]);
         let mut e = ed("/c");
         c.refresh(&e, false);
-        // "/c" matches both; the highlighted one is accepted either way.
-        assert_eq!(values(&c), ["/clear", "/continue"]);
+        // "/c" matches all three; the highlighted one is accepted either way.
+        assert_eq!(values(&c), ["/clear", "/compact", "/continue"]);
         assert!(
             c.enter_accepts(),
             "a slash popup accepts on Enter without moving the selection"

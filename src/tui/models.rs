@@ -449,16 +449,55 @@ pub(crate) fn maybe_auto_compact(app: &mut App) {
     ) {
         return;
     }
-
-    app.compact_pending = true;
     let pct = app.cfg.context.threshold.fraction() * 100.0;
-    app.transcript.push(Block::Note(
-        NoteKind::Info,
+    begin_compaction(
+        app,
         format!(
             "auto-compacting context (~{} of ~{threshold} tokens, {pct:.0}% of budget)…",
             app.context_tokens
         ),
-    ));
+    );
+}
+
+/// `/compact`: summarize the older conversation now instead of waiting for a turn boundary to cross the
+/// threshold. Returns false when it could not start — with the reason in the status line — so the user is
+/// never left wondering whether the command did anything.
+pub(crate) fn request_compaction(app: &mut App) -> bool {
+    if app.compact_pending {
+        app.status_msg = Some(("a compaction is already running".into(), MsgKind::Info));
+        return false;
+    }
+    // The conversation belongs to the agent while a turn runs (it is moved into that task), so summarising
+    // `app.history` here would describe a stale copy — and replace it when the answer lands.
+    if app.generating {
+        app.status_msg = Some((
+            "a turn is running — wait for it to finish, then /compact".into(),
+            MsgKind::Info,
+        ));
+        return false;
+    }
+    let kept = crate::agent::compaction_split(&app.history, crate::agent::COMPACT_KEEP_TAIL);
+    if kept.is_none() {
+        app.status_msg = Some((
+            format!(
+                "nothing to compact yet — {} messages (the recent tail is kept whole)",
+                app.history.len()
+            ),
+            MsgKind::Info,
+        ));
+        return false;
+    }
+    let before = app.context_tokens;
+    begin_compaction(app, "compacting context on request…".to_string());
+    tracing::info!(messages = app.history.len(), tokens = before, "/compact requested");
+    true
+}
+
+/// Mark a compaction in flight (which blocks new turns), say what is happening and hand the history to the
+/// task. Shared by the automatic threshold check and `/compact` so both announce themselves identically.
+fn begin_compaction(app: &mut App, note: String) {
+    app.compact_pending = true;
+    app.transcript.push(Block::Note(NoteKind::Info, note));
     spawn_compaction_task(app);
 }
 
@@ -520,6 +559,56 @@ mod tests {
             via_copilot,
             chat_completions: true,
         }
+    }
+
+    /// `/compact` must refuse rather than pretend: a compaction already in flight, a turn that owns the
+    /// history right now, or a conversation too short to have anything but the kept tail. Each says why, and
+    /// none of them may leave `compact_pending` set (that would block every later turn).
+    #[test]
+    fn manual_compaction_refuses_when_it_cannot_do_any_good() {
+        let mut app = super::super::render::testkit::app_with(vec![], false);
+
+        // Too short: the recent tail is kept whole, so there is nothing older to summarize.
+        assert!(!request_compaction(&mut app));
+        assert!(
+            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("nothing to compact")),
+            "{:?}",
+            app.status_msg.as_ref().map(|(m, _)| m)
+        );
+        assert!(!app.compact_pending, "a refused compaction must not block turns");
+
+        // A running turn owns `app.history` (it was moved into the agent task): summarizing this copy would
+        // describe something stale and then replace it when the answer lands.
+        app.history = long_history(20);
+        app.generating = true;
+        assert!(!request_compaction(&mut app));
+        assert!(
+            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("turn is running")),
+            "{:?}",
+            app.status_msg.as_ref().map(|(m, _)| m)
+        );
+        assert!(!app.compact_pending);
+
+        // Already in flight.
+        app.generating = false;
+        app.compact_pending = true;
+        assert!(!request_compaction(&mut app));
+        assert!(
+            app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("already running")),
+            "{:?}",
+            app.status_msg.as_ref().map(|(m, _)| m)
+        );
+    }
+
+    /// A history long enough to have a summarizable prefix *and* a user-message boundary for the tail to
+    /// start at — the shape `compaction_split` requires before anything can be compacted.
+    fn long_history(n: usize) -> Vec<serde_json::Value> {
+        (0..n)
+            .map(|i| {
+                serde_json::json!({ "role": if i % 2 == 0 { "user" } else { "assistant" },
+                                    "content": format!("message {i}") })
+            })
+            .collect()
     }
 
     /// The startup check: name every configured role model that cannot be served, and stay quiet about the

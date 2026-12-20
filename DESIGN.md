@@ -305,6 +305,11 @@ and retries at the next boundary. Prompts typed while a compaction is in flight 
 Compaction runs on `[agent].compact_model` when one is configured (see "Model roles" below), so summarising
 need not use the model you converse in.
 
+It can also be triggered by hand with `/compact`, which refuses — with a reason in the status line — while a
+turn runs, because `app.history` belongs to that turn's task for its duration and summarizing this copy would
+describe something stale; when one is already in flight; or when the conversation is short enough that only
+the kept tail exists. Both paths share `begin_compaction`, so they announce themselves identically.
+
 ## Model roles
 
 Three jobs are cheap enough to run on a different model than the conversation: `scout_model` (read-only

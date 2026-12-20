@@ -81,6 +81,7 @@ shows `ctx N%`), and the status bar drops its lowest-priority hints instead of c
 | `/plan` | turn on plan mode: read-only turns that propose changes (status bar shows `PLAN`) |
 | `/build` | leave plan mode — the model may edit files and run commands again |
 | `/continue` | resume after a failed or cancelled turn — finished tool rounds are kept, so this just says "continue" for you |
+| `/compact` | summarize older context now instead of waiting for auto-compaction to reach its threshold (refuses with a reason while a turn runs, or when there is nothing but the kept tail) |
 | `tab` | complete under the caret: `/command`, `@file` (opens as you type) or a `src/pa` path (press Tab). Tab accepts, `↑`/`↓`/`shift+tab` select, `esc` closes; for `/commands` Enter accepts the highlighted one, otherwise Enter accepts after you moved the selection |
 | `ctrl+j` | insert a newline (long lines already wrap by themselves; use this for separate paragraphs / lists) |
 | `esc` | cancel generation while it is running (also discards queued prompts) |
