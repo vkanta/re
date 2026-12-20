@@ -405,6 +405,11 @@ is opt-in: each pause sends the typed text and recent conversation to the config
   is bounded by two guards: `[server] first_token_secs` (default 600 s) before the first chunk and
   `[server] stream_idle_secs` (default 300 s) between chunks; sharing one constant made a slow
   prefill look like a dead stream, retried until the turn died.
+- The mode is always visible: an amber `PLAN` marker sits beside the model in the status bar both when idle and
+  while a turn runs, because that is when it decides what the model may do. A transient status message keeps its
+  own colour — it is news, not state. `/plan` toggles, `/build` leaves plan mode by name (a command naming the
+  mode you are going *to* is what someone reaches for), and asking for the mode you are already in says so rather
+  than pretending something changed. Both directions are recorded in the transcript.
 - Plan mode (`/plan`) restricts a turn to `PLAN_MODE_TOOLS` (search/read/web_fetch) in two places: the request's
   tool list, and a dispatch guard that turns a mutating call into an error result. The prompt asks for a numbered
   plan; neither layer trusts the other, because a model can ignore an instruction but cannot call a tool it was

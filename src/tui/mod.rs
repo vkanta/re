@@ -28,6 +28,9 @@ mod settings;
 mod suggest;
 pub mod theme;
 mod toollabel;
+#[cfg(test)]
+pub(crate) mod turn_testhooks;
+
 mod turn;
 mod wrap;
 

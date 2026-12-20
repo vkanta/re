@@ -120,7 +120,12 @@ async fn start_turn(app: &mut App, mut text: String, from_input: bool) -> bool {
         return clear_screen(app, from_input);
     }
     if text == "/plan" {
-        return toggle_plan_mode(app, from_input);
+        return set_plan_mode(app, !app.plan_mode, from_input);
+    }
+    if text == "/build" {
+        // The explicit way out of plan mode: `/plan` toggles, but a command that names the mode you are
+        // going *to* is what someone reaches for when they just want to stop planning.
+        return set_plan_mode(app, false, from_input);
     }
     if text == "/continue" {
         // Rewrite the nudge and fall through: `/continue` is a turn like any other once it is allowed.
@@ -158,23 +163,35 @@ fn continue_target(app: &mut App) -> Option<&'static str> {
     Some("continue where you stopped")
 }
 
-/// `/plan` toggles plan mode: turns run read-only until it is switched off again. The state is per run (not
-/// persisted) — a mode that survived a restart would be surprising, and the status line shows it while on.
-fn toggle_plan_mode(app: &mut App, from_input: bool) -> bool {
-    app.prompt_history.push("/plan");
-    app.plan_mode = !app.plan_mode;
+
+/// Switch plan mode (`/plan` toggles, `/build` turns it off). Per run, not persisted: a mode that survived a
+/// restart would be surprising. The change is written to the transcript as well as the status line, so the
+/// record of *why* a turn was read-only survives scrolling past it.
+pub(crate) fn set_plan_mode(app: &mut App, on: bool, from_input: bool) -> bool {
+    let command = if on { "/plan" } else { "/build" };
+    app.prompt_history.push(command);
+    if app.plan_mode == on {
+        // Say so rather than pretending something changed.
+        app.status_msg = Some((
+            if on { "already in plan mode (/build to leave it)" } else { "not in plan mode — building" }.into(),
+            MsgKind::Info,
+        ));
+        return true;
+    }
+    app.plan_mode = on;
     if from_input {
         app.input = Editor::default();
         app.completion.close();
     }
-    app.status_msg = Some((
-        if app.plan_mode {
-            "plan mode on — the model can read and search but not change anything (/plan to turn off)".into()
-        } else {
-            "plan mode off".into()
-        },
-        MsgKind::Info,
-    ));
+    let note = if on {
+        "plan mode on — the model can read and search but not change anything (/build to leave it)"
+    } else {
+        "build mode — the model may edit files and run commands again"
+    };
+    app.status_msg = Some((note.into(), MsgKind::Info));
+    app.transcript.push(Block::Note(NoteKind::Info, note.to_string()));
+    app.scroll = 0;
+    app.at_bottom = true;
     true
 }
 

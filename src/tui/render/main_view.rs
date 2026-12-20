@@ -286,6 +286,8 @@ fn idle_hints(app: &App) -> &[(&str, u8)] {
 /// Right side of the status bar: the live status message, the running turn's controls with a
 /// tok/s figure, or the idle model/theme summary.
 fn status_right(app: &App, theme: &Theme) -> (String, ratatui::style::Style) {
+    // Plan mode is marked whenever the right side describes *what we are doing* — idle model summary or a
+    // running turn. A transient status message keeps its own colour instead: it is news, not state.
     if let Some((msg, kind)) = &app.status_msg {
         let style = match kind {
             crate::tui::MsgKind::Error => theme.base().fg(theme.error),
@@ -294,7 +296,9 @@ fn status_right(app: &App, theme: &Theme) -> (String, ratatui::style::Style) {
         return (msg.clone(), style);
     }
     if app.generating {
-        return (generating_right(app), theme.muted_style());
+        // The mode that decides what the model may do matters most while it is working.
+        let text = format!("{}{}", mode_marker(app), generating_right(app));
+        return (text, plan_style(app, theme));
     }
     let model = app.active_model.as_deref().unwrap_or("no model");
     let cp = app
@@ -302,23 +306,36 @@ fn status_right(app: &App, theme: &Theme) -> (String, ratatui::style::Style) {
         .as_ref()
         .map(|id| app.models.iter().any(|m| m.id == *id && m.via_copilot))
         .unwrap_or(false);
-    // Plan mode gets a marker here rather than only in the transcript: it changes what the model may do,
-    // and a mode you cannot see is a mode you forget you turned on.
-    let plan = if app.plan_mode { " · PLAN" } else { "" };
+    // Marker first: "PLAN gpt-5 [gh] · dracula" reads as state, then subject.
     (
         format!(
             "{}{}{} · {}",
+            mode_marker(app),
             model,
             if cp { " [gh]" } else { "" },
-            plan,
             app.cfg.ui.theme
         ),
-        if app.plan_mode {
-            theme.base().fg(theme.warning)
-        } else {
-            theme.muted_style()
-        },
+        plan_style(app, theme),
     )
+}
+
+/// The read-only marker shown beside the model while plan mode is on. Empty in build mode, so the status bar
+/// reads exactly as it always has when nothing special is set.
+fn mode_marker(app: &App) -> String {
+    if app.plan_mode {
+        "PLAN · ".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Amber while plan mode is on (the model cannot change anything — worth seeing at a glance), muted otherwise.
+fn plan_style(app: &App, theme: &Theme) -> ratatui::style::Style {
+    if app.plan_mode {
+        theme.base().fg(theme.warning)
+    } else {
+        theme.muted_style()
+    }
 }
 
 /// The running turn's right side: queue depth, cancel/quit hints and the live decode rate.
@@ -631,5 +648,74 @@ mod tests {
         // The very last rows include the final block and no phantom past it.
         let (idx, _) = window(&rendered, 27, 6);
         assert_eq!(idx.last(), Some(&9));
+    }
+
+    /// Plan mode must be visible next to the model — idle *and* while a turn runs, because that is when it
+    /// decides what the model may do. And absent entirely in build mode, so the bar reads as before.
+    #[test]
+    fn plan_mode_is_shown_beside_the_model_while_idle_and_generating() {
+        let mut app = super::super::testkit::app_with(vec![], false);
+        app.active_model = Some("gpt-5".to_string());
+
+        let rows = draw_rows(&mut app);
+        assert!(
+            !rows.iter().any(|r| r.contains("PLAN")),
+            "build mode shows no marker: {rows:?}"
+        );
+
+        app.plan_mode = true;
+        let rows = draw_rows(&mut app);
+        // The title also names the model, so look from the bottom: the status bar is the last row with it.
+        let bar = rows
+            .iter()
+            .rev()
+            .find(|r| r.contains("gpt-5"))
+            .expect("model in the status bar");
+        assert!(bar.contains("PLAN"), "idle: {bar}");
+        assert!(
+            bar.find("PLAN") < bar.find("gpt-5"),
+            "the marker sits beside (before) the model: {bar}"
+        );
+
+        // A running turn keeps it: this is the state where a forgotten mode does real damage.
+        let mut app = super::super::testkit::app_with(vec![], true);
+        app.active_model = Some("gpt-5".to_string());
+        app.plan_mode = true;
+        let rows = draw_rows(&mut app);
+        assert!(
+            rows.iter().any(|r| r.contains("PLAN") && r.contains("esc cancel")),
+            "generating: {rows:?}"
+        );
+    }
+
+    /// `/build` is the way out, and asking for the mode you are already in says so instead of pretending.
+    #[test]
+    fn leaving_plan_mode_is_announced_and_recorded() {
+        let mut app = super::super::testkit::app_with(vec![], false);
+        crate::tui::turn_testhooks::set(&mut app, true);
+        assert!(app.plan_mode);
+
+        crate::tui::turn_testhooks::build(&mut app);
+        assert!(!app.plan_mode, "/build leaves plan mode");
+        let note = app
+            .transcript
+            .iter()
+            .rev()
+            .find_map(|b| match b {
+                Block::Note(_, text) => Some(text.clone()),
+                _ => None,
+            });
+        let text = note.clone().unwrap_or_default();
+        assert!(text.contains("build mode"), "the transcript records it: {note:?}");
+
+        // Asking again is a no-op with an explanation, not a second note.
+        let notes = app.transcript.iter().filter(|b| matches!(b, Block::Note(..))).count();
+        crate::tui::turn_testhooks::build(&mut app);
+        assert_eq!(
+            notes,
+            app.transcript.iter().filter(|b| matches!(b, Block::Note(..))).count(),
+            "a repeated /build must not add another note"
+        );
+        assert!(app.status_msg.as_ref().is_some_and(|(m, _)| m.contains("not in plan mode")));
     }
 }
