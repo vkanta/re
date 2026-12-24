@@ -77,6 +77,8 @@ diagram instead of raw syntax — parsed and laid out in pure Rust (`merman`, in
 subprocess), sized to fit the transcript width so nothing gets re-wrapped. A fence that is still
 streaming, too narrow, or not valid Mermaid shows its source as ordinary code — never worse than plain text.
 
+<video src="assets/mermaid.webm" controls muted playsinline width="720">Mermaid diagrams rendered in the re transcript</video>
+
 ## Keymap
 
 | key | action |
