@@ -6,23 +6,56 @@
 //! This module maps that subset onto styled ratatui lines. Anything outside the subset
 //! degrades to plain text rather than breaking — the model may ignore the contract, and a
 //! half-streamed line (unclosed fence or emphasis) re-renders correctly once it completes.
+//!
+//! One fence language gets special treatment: ` ```mermaid `. A closed mermaid block is rendered
+//! as a terminal diagram via [`super::mermaid`] instead of showing raw syntax; while the fence is
+//! still streaming, and whenever rendering fails, the body shows as ordinary muted code — so the
+//! view is never worse than plain text.
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::theme::Theme;
 
-/// Render one assistant message into styled lines.
-pub fn render(md: &str, theme: &Theme) -> Vec<Line<'static>> {
+/// Render one assistant message into styled lines. `pane_width` is the transcript column width in
+/// cells (0 when not measured yet); it only affects mermaid diagrams, which are laid out to fit.
+pub fn render(md: &str, theme: &Theme, pane_width: u16) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = vec![];
-    let mut in_code = false;
+    // Fence state: the language of the fence we are inside ("" = plain code). A mermaid block is
+    // buffered separately — its lines stream in as muted code, and when the closing fence arrives
+    // the provisional range is replaced by the rendered diagram (or kept, if rendering failed).
+    let mut lang: Option<&str> = None;
+    let mut diagram_src: Vec<&str> = vec![];
+    let mut diagram_start = 0usize;
     for raw in md.lines().map(|l| l.trim_end_matches('\r')) {
         let t = raw.trim_start();
         if t.starts_with("```") || t.starts_with("~~~") {
-            in_code = !in_code;
+            match lang {
+                None => {
+                    let l = fence_lang(t);
+                    if l == "mermaid" {
+                        diagram_src.clear();
+                        diagram_start = out.len();
+                    }
+                    lang = Some(l);
+                }
+                Some("mermaid") => {
+                    // Closing fence: swap the provisional source lines for a diagram when possible.
+                    let src = diagram_src.join("\n");
+                    if let Some(lines) = super::mermaid::render(&src, pane_width) {
+                        out.truncate(diagram_start);
+                        push_diagram(&mut out, &lines, theme);
+                    }
+                    lang = None;
+                }
+                Some(_) => lang = None,
+            }
             continue; // fence markers themselves are not displayed
         }
-        if in_code {
+        if let Some(l) = lang {
+            if l == "mermaid" {
+                diagram_src.push(raw);
+            }
             out.push(Line::from(Span::styled(
                 format!("  {raw}"),
                 theme.muted_style(),
@@ -41,6 +74,24 @@ pub fn render(md: &str, theme: &Theme) -> Vec<Line<'static>> {
         out.pop();
     }
     out
+}
+
+/// The fence's info string, lowercased: "```mermaid" → "mermaid", anything else → "".
+fn fence_lang(t: &str) -> &'static str {
+    let info = t.trim_start_matches(['`', '~']).trim();
+    if info.eq_ignore_ascii_case("mermaid") {
+        "mermaid"
+    } else {
+        ""
+    }
+}
+
+/// A rendered diagram: one accent-coloured line per row, indented like code blocks.
+fn push_diagram(out: &mut Vec<Line<'static>>, lines: &[String], theme: &Theme) {
+    let style = theme.accent_style();
+    for l in lines {
+        out.push(Line::from(Span::styled(format!("  {l}"), style)));
+    }
 }
 
 /// One-line stand-in for a finished thinking block: `⚡ thinking · ~142 tokens · alt+t to expand`.
@@ -281,7 +332,7 @@ mod tests {
 
     #[test]
     fn plain_text_keeps_newlines() {
-        let lines = render("hello\nworld", &dark());
+        let lines = render("hello\nworld", &dark(), 100);
         assert_eq!(lines.len(), 2);
         assert_eq!(text(&lines[0]), "hello");
         assert_eq!(text(&lines[1]), "world");
@@ -289,7 +340,7 @@ mod tests {
 
     #[test]
     fn bullets_get_dots() {
-        let lines = render("- one\n- two", &dark());
+        let lines = render("- one\n- two", &dark(), 100);
         assert!(text(&lines[0]).starts_with("• "));
         assert!(text(&lines[1]).starts_with("• "));
         assert_eq!(text(&lines[0]), "• one");
@@ -297,13 +348,13 @@ mod tests {
 
     #[test]
     fn nested_bullet_keeps_indent() {
-        let lines = render("- a\n  - b", &dark());
+        let lines = render("- a\n  - b", &dark(), 100);
         assert_eq!(text(&lines[1]), "  • b");
     }
 
     #[test]
     fn numbered_list_keeps_marker() {
-        let lines = render("1. first\n2. second", &dark());
+        let lines = render("1. first\n2. second", &dark(), 100);
         assert_eq!(text(&lines[0]), "1. first");
         // marker span is dimmed, content separate
         assert_eq!(lines[0].spans.len(), 2);
@@ -311,34 +362,80 @@ mod tests {
 
     #[test]
     fn heading_strips_hashes_and_bolds() {
-        let lines = render("## Title", &dark());
+        let lines = render("## Title", &dark(), 100);
         assert_eq!(text(&lines[0]), "Title");
         assert!(lines[0].spans[0].style.has_modifier(Modifier::BOLD));
     }
 
     #[test]
     fn fenced_code_is_verbatim_and_muted() {
-        let lines = render("```\ncode **x**\n```", &dark());
+        let lines = render("```\ncode **x**\n```", &dark(), 100);
         assert_eq!(lines.len(), 1);
         assert_eq!(text(&lines[0]), "  code **x**"); // no bold parsing inside
     }
 
     #[test]
     fn literal_backslash_n_in_code_stays_two_chars() {
-        let lines = render("```\na\\nb\n```", &dark());
+        let lines = render("```\na\\nb\n```", &dark(), 100);
         assert!(text(&lines[0]).contains(r"\n"));
     }
 
     #[test]
     fn unclosed_fence_streams_as_code() {
-        let lines = render("```\nstill code", &dark());
+        let lines = render("```\nstill code", &dark(), 100);
         assert_eq!(lines.len(), 1);
         assert_eq!(text(&lines[0]), "  still code");
     }
 
     #[test]
+    fn a_closed_mermaid_fence_renders_a_diagram_instead_of_source() {
+        let lines = render(
+            "before\n```mermaid\nflowchart TD\n  A[Start] --> B[Done]\n```\nafter",
+            &dark(),
+            100,
+        );
+        let all = lines.iter().map(|l| text(l)).collect::<Vec<_>>().join("\n");
+        assert!(
+            all.starts_with("before"),
+            "prose around the fence is kept:\n{all}"
+        );
+        assert!(all.ends_with("after"));
+        assert!(
+            !all.contains("-->"),
+            "the diagram replaced the source:\n{all}"
+        );
+        assert!(
+            all.contains("Start") || all.contains("Done"),
+            "node labels survive layout:\n{all}"
+        );
+    }
+
+    #[test]
+    fn an_unrenderable_mermaid_fence_falls_back_to_the_raw_source() {
+        let lines = render(
+            "```mermaid\nflowchart TD\n  not valid <<< mermaid\n```",
+            &dark(),
+            100,
+        );
+        // Raw body shown as muted code — never silently dropped.
+        assert!(lines.iter().any(|l| text(l).contains("not valid")));
+    }
+
+    #[test]
+    fn a_streaming_mermaid_fence_shows_its_source_until_closed() {
+        let lines = render("```mermaid\nflowchart TD\n  A[Start", &dark(), 100);
+        assert!(lines.iter().any(|l| text(l).contains("A[Start")));
+    }
+
+    #[test]
+    fn mermaid_language_tag_is_case_insensitive() {
+        let lines = render("```Mermaid\nflowchart TD\n  A --> B\n```", &dark(), 100);
+        assert!(!lines.iter().any(|l| text(l).contains("-->")));
+    }
+
+    #[test]
     fn inline_bold_and_code() {
-        let lines = render("use **bold** and `ls -la` here", &dark());
+        let lines = render("use **bold** and `ls -la` here", &dark(), 100);
         let t = text(&lines[0]);
         assert_eq!(t, "use bold and ls -la here");
         let bold = lines[0]
@@ -351,27 +448,27 @@ mod tests {
 
     #[test]
     fn blockquote_gets_prefix() {
-        let lines = render("> quoted", &dark());
+        let lines = render("> quoted", &dark(), 100);
         assert_eq!(text(&lines[0]), "> quoted");
     }
 
     #[test]
     fn snake_case_stays_plain() {
-        let lines = render("see foo_bar_baz here", &dark());
+        let lines = render("see foo_bar_baz here", &dark(), 100);
         assert_eq!(lines[0].spans.len(), 1); // single plain span, no italic split
         assert!(!lines[0].spans[0].style.has_modifier(Modifier::ITALIC));
     }
 
     #[test]
     fn horizontal_rule_is_skipped() {
-        let lines = render("a\n---\nb", &dark());
+        let lines = render("a\n---\nb", &dark(), 100);
         assert_eq!(lines.len(), 2);
         assert_eq!(text(&lines[1]), "b");
     }
 
     #[test]
     fn trailing_blank_lines_are_trimmed() {
-        let lines = render("text\n\n", &dark());
+        let lines = render("text\n\n", &dark(), 100);
         assert_eq!(lines.len(), 1);
     }
 

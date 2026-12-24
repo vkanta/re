@@ -35,12 +35,14 @@ pub(super) fn renders() -> usize {
 }
 
 /// `collapse_thinking`: render a thinking block as its one-line summary. `expand_tools`: show a
-/// tool's output (capped) under its row instead of the one-line summary.
+/// tool's output (capped) under its row instead of the one-line summary. `pane_width` is the
+/// transcript column width in cells — only mermaid diagrams consult it (they are laid out to fit).
 pub(super) fn block_lines(
     b: &Block,
     theme: &Theme,
     collapse_thinking: bool,
     expand_tools: bool,
+    pane_width: u16,
 ) -> Vec<Line<'static>> {
     #[cfg(test)]
     BLOCK_RENDERS.with(|c| c.set(c.get() + 1));
@@ -52,7 +54,7 @@ pub(super) fn block_lines(
         }
         Block::Thinking { text } => crate::tui::format::render_thinking(text, theme),
         // Assistant output follows the OUTPUT_FORMAT contract; render it as styled lines.
-        Block::Assistant { text } => crate::tui::format::render(text, theme),
+        Block::Assistant { text } => crate::tui::format::render(text, theme, pane_width),
         Block::Tool { .. } => tool_lines(b, expand_tools, theme),
         Block::Footer(text) => vec![Line::from(Span::styled(
             format!("  {text}"),
@@ -199,7 +201,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            plain(&block_lines(&ok, &t, true, false)),
+            plain(&block_lines(&ok, &t, true, false, 80)),
             ["✓ read Cargo.toml:1-3", "  42 lines"]
         );
         let run = tool(
@@ -209,7 +211,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            plain(&block_lines(&run, &t, true, false)),
+            plain(&block_lines(&run, &t, true, false, 80)),
             ["… bash cargo test"],
             "no summary while running"
         );
@@ -220,7 +222,7 @@ mod tests {
             Some((1, 1)),
         );
         assert_eq!(
-            plain(&block_lines(&bad, &t, true, false))[0],
+            plain(&block_lines(&bad, &t, true, false, 80))[0],
             "✗ edit a.rs",
             "no diff stats on failure"
         );
@@ -231,7 +233,7 @@ mod tests {
             Some((3, 1)),
         );
         assert_eq!(
-            plain(&block_lines(&edit, &t, true, false))[0],
+            plain(&block_lines(&edit, &t, true, false, 80))[0],
             "✓ edit a.rs  +3 −1"
         );
     }
@@ -241,17 +243,17 @@ mod tests {
         let t = Theme::by_name("dark");
         let mut b = tool("bash", r#"{"command": "ls"}"#, ToolStatus::Success, None);
         assert_eq!(
-            plain(&block_lines(&b, &t, true, true)),
+            plain(&block_lines(&b, &t, true, true, 80)),
             ["✓ bash ls", "  line1", "  line2", "  line3"]
         );
         if let Block::Tool { output, .. } = &mut b {
             *output = (0..60).map(|i| format!("r{i}\n")).collect();
         }
-        let rows = plain(&block_lines(&b, &t, true, true));
+        let rows = plain(&block_lines(&b, &t, true, true, 80));
         assert_eq!(rows.len(), 1 + EXPANDED_TOOL_LINES + 1);
         assert_eq!(rows.last().unwrap(), "  … 20 more lines");
         assert_eq!(
-            plain(&block_lines(&b, &t, true, false)),
+            plain(&block_lines(&b, &t, true, false, 80)),
             ["✓ bash ls", "  42 lines"],
             "collapsed keeps the summary"
         );
@@ -259,7 +261,7 @@ mod tests {
             output.clear();
         }
         assert_eq!(
-            plain(&block_lines(&b, &t, true, true)).len(),
+            plain(&block_lines(&b, &t, true, true, 80)).len(),
             2,
             "no stored output: summary stays"
         );
@@ -271,9 +273,9 @@ mod tests {
         let b = Block::Thinking {
             text: "one\ntwo\nthree".into(),
         };
-        assert_eq!(block_lines(&b, &t, true, false).len(), 1);
+        assert_eq!(block_lines(&b, &t, true, false, 80).len(), 1);
         assert_eq!(
-            block_lines(&b, &t, false, false).len(),
+            block_lines(&b, &t, false, false, 80).len(),
             4,
             "header + 3 lines"
         );
@@ -282,7 +284,13 @@ mod tests {
     #[test]
     fn footer_renders_as_one_dim_left_aligned_line() {
         let t = Theme::by_name("dark");
-        let lines = block_lines(&Block::Footer("1.8k in · 220 out".into()), &t, true, false);
+        let lines = block_lines(
+            &Block::Footer("1.8k in · 220 out".into()),
+            &t,
+            true,
+            false,
+            80,
+        );
         assert_eq!(plain(&lines), ["  1.8k in · 220 out"]);
         assert!(lines[0].alignment.is_none());
     }

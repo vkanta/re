@@ -16,6 +16,10 @@ dirs = "7.0.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "io", "async-await"] }
 globset = "0.4.22"
 ignore = "0.4.35"
+# headless Mermaid for rendering ```mermaid fences in the transcript (see tui/mermaid.rs).
+# Minimal feature set: parser for the common diagram families + the terminal ASCII target;
+# no SVG/layout engines, keeping the build lean.
+merman = { version = "0.13", default-features = false, features = ["all-diagrams", "ascii"] }
 ratatui = "0.30.2"
 unicode-width = "0.2"
 regex = "1.13.2"

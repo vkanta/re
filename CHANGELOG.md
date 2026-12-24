@@ -37,6 +37,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Native Mermaid diagram rendering.** A ` ```mermaid ` fence in a model answer now appears as a terminal
+  diagram instead of raw syntax: `merman` — a headless pure-Rust Mermaid implementation, pulled in with only
+  the parsers and the ASCII target (no SVG engines, no browser, no subprocess) — parses and lays it out
+  in-process. Output is capped to the transcript pane width because `Paragraph` word-wrap would mangle
+  box-drawing characters, and results are cached per (width, source), so layout runs once per diagram
+  rather than once per frame. Streaming fences show their source until closed; anything unparseable or too
+  narrow falls back to plain code lines — never worse than before. The `OUTPUT_FORMAT` contract now tells
+  the model to use such fences when a diagram clarifies structure, and not to draw what prose already says.
 - **`/compact`**: summarize the older conversation on demand instead of waiting for auto-compaction to cross
   its threshold. Refuses with a reason rather than doing nothing — while a turn runs (the history belongs to
   that turn's task, so summarizing this copy would describe something stale), when one is already in flight, or

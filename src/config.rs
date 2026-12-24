@@ -44,6 +44,7 @@ Output format — the terminal renders exactly these line-based conventions; fol
 - Bullets start with \"- \"; nested levels indent by 2 spaces. Numbered lists use \"1. \".
 - Headings are short lines prefixed with \"# \" or \"## \".
 - Verbatim content (code, commands, output) goes inside ``` fences; keep it exact inside.
+- Diagrams: when structure or flow is clearer drawn than said, wrap valid Mermaid syntax in a ```mermaid fence (flowchart, sequenceDiagram, classDiagram, stateDiagram-v2, erDiagram, gantt and pie are common choices); the TUI renders it natively as a terminal diagram. Keep diagrams small — never diagram what one sentence states plainly.
 - Inline: **bold** and `code`. Do not use tables or other markdown syntax.";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

@@ -117,7 +117,7 @@ fn refresh_cache(app: &mut App, width: u16, theme: &Theme) {
         if app.rendered[i].fresh(stamp) {
             continue; // content and flags unchanged: height stands, lines are as they were
         }
-        let lines = block_lines(block, theme, collapsed, app.tools_expanded);
+        let lines = block_lines(block, theme, collapsed, app.tools_expanded, width);
         let height = measure_lines(&lines, width);
         app.rendered[i] = Rendered {
             stamp,
@@ -170,6 +170,9 @@ fn ensure_lines(app: &mut App, indices: &[usize], theme: &Theme) {
             theme,
             !app.thinking_expanded && !live,
             app.tools_expanded,
+            // Measured pane width from the last frame; 0 on the very first draw (mermaid then
+            // falls back to its default layout width).
+            app.measure_width,
         );
         app.rendered[i].lines = Some(lines);
     }
