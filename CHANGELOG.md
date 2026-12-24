@@ -6,6 +6,35 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-24
+
+### Added
+
+- **Native Mermaid diagram rendering.** A ` ```mermaid ` fence in a model answer now appears as a terminal
+  diagram instead of raw syntax: `merman` — a headless pure-Rust Mermaid implementation, pulled in with only
+  the parsers and the ASCII target (no SVG engines, no browser, no subprocess) — parses and lays it out
+  in-process. Output is capped to the transcript pane width because `Paragraph` word-wrap would mangle
+  box-drawing characters, and results are cached per (width, source), so layout runs once per diagram
+  rather than once per frame. Streaming fences show their source until closed; anything unparseable or too
+  narrow falls back to plain code lines — never worse than before. The `OUTPUT_FORMAT` contract now tells
+  the model to use such fences when a diagram clarifies structure, and not to draw what prose already says.
+- **`/compact`**: summarize the older conversation on demand instead of waiting for auto-compaction to cross
+  its threshold. Refuses with a reason rather than doing nothing — while a turn runs (the history belongs to
+  that turn's task, so summarizing this copy would describe something stale), when one is already in flight, or
+  when the conversation is short enough that only the kept tail exists. This also makes good on the advice
+  `agent/compact.rs` was already giving: "no way back but `/compact` again" referred to a command that did not
+  exist until now.
+- **`[agent].scout_model` is now resolved like the other roles.** It was the one role still passed to subagents
+  verbatim: they are wired once at startup, before model discovery finished, so a stale or completion-only name
+  failed *every* `task` call with an opaque API error. It now goes through the same rule as compaction and
+  suggestions, resolved when the runner is built — with no second warning, since the startup notes already name
+  it (and still do when `[agent].subagents` is off, where nothing else would look at the config).
+- **Model roles**: `[agent].compact_model` (summarising when compaction fires) and `[agent].suggest_model`
+  (as-you-type continuation) join the existing `scout_model`, each defaulting to the selected model — cheap
+  jobs need not use the model you converse in. A configured name no provider can serve falls back to the
+  selected model rather than failing the job, and is reported once at startup (`unusable_role_models`) so a
+  stale key surfaces before it turns into a failed compaction or an opaque `task` error.
+
 ### Fixed
 
 - **Subagent `worker` tasks no longer run concurrently.** They all share your working tree — there is no isolation
@@ -34,33 +63,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   active session cannot be deleted, resume swaps the transcript and takes the lock, resume is refused mid-turn,
   startup gives up rather than resurrecting an older conversation when the newest one is open elsewhere, saving
   creates no file for an empty history and warns once when it fails, and `n` releases the previous lock.
-
-### Added
-
-- **Native Mermaid diagram rendering.** A ` ```mermaid ` fence in a model answer now appears as a terminal
-  diagram instead of raw syntax: `merman` — a headless pure-Rust Mermaid implementation, pulled in with only
-  the parsers and the ASCII target (no SVG engines, no browser, no subprocess) — parses and lays it out
-  in-process. Output is capped to the transcript pane width because `Paragraph` word-wrap would mangle
-  box-drawing characters, and results are cached per (width, source), so layout runs once per diagram
-  rather than once per frame. Streaming fences show their source until closed; anything unparseable or too
-  narrow falls back to plain code lines — never worse than before. The `OUTPUT_FORMAT` contract now tells
-  the model to use such fences when a diagram clarifies structure, and not to draw what prose already says.
-- **`/compact`**: summarize the older conversation on demand instead of waiting for auto-compaction to cross
-  its threshold. Refuses with a reason rather than doing nothing — while a turn runs (the history belongs to
-  that turn's task, so summarizing this copy would describe something stale), when one is already in flight, or
-  when the conversation is short enough that only the kept tail exists. This also makes good on the advice
-  `agent/compact.rs` was already giving: "no way back but `/compact` again" referred to a command that did not
-  exist until now.
-- **`[agent].scout_model` is now resolved like the other roles.** It was the one role still passed to subagents
-  verbatim: they are wired once at startup, before model discovery finished, so a stale or completion-only name
-  failed *every* `task` call with an opaque API error. It now goes through the same rule as compaction and
-  suggestions, resolved when the runner is built — with no second warning, since the startup notes already name
-  it (and still do when `[agent].subagents` is off, where nothing else would look at the config).
-- **Model roles**: `[agent].compact_model` (summarising when compaction fires) and `[agent].suggest_model`
-  (as-you-type continuation) join the existing `scout_model`, each defaulting to the selected model — cheap
-  jobs need not use the model you converse in. A configured name no provider can serve falls back to the
-  selected model rather than failing the job, and is reported once at startup (`unusable_role_models`) so a
-  stale key surfaces before it turns into a failed compaction or an opaque `task` error.
 
 ## [0.9.0] - 2026-12-20
 
@@ -266,7 +268,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 First tagged release. See the git history for the full development log leading
 up to this point.
 
-[Unreleased]: https://github.com/vkanta/re/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/vkanta/re/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/vkanta/re/releases/tag/v0.10.0
 [0.9.0]: https://github.com/vkanta/re/releases/tag/v0.9.0
 [0.8.0]: https://github.com/vkanta/re/releases/tag/v0.8.0
 [0.7.0]: https://github.com/vkanta/re/releases/tag/v0.7.0
