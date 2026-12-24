@@ -72,6 +72,11 @@ Tool calls render as a checklist row — `✓ read src/main.rs:10-40`, `✓ edit
 in the transcript (the figures the server didn't report are left out). The sidebar lists tools on one wrapped line (`name?` = a configured name that matches no tool), groups MCP and LSP servers under SERVICES, and hides below 90 columns (the title bar then
 shows `ctx N%`), and the status bar drops its lowest-priority hints instead of clipping.
 
+Mermaid diagrams render natively: when an answer contains a ` ```mermaid ` fence it appears as a terminal
+diagram instead of raw syntax — parsed and laid out in pure Rust (`merman`, in-process; no browser, no
+subprocess), sized to fit the transcript width so nothing gets re-wrapped. A fence that is still
+streaming, too narrow, or not valid Mermaid shows its source as ordinary code — never worse than plain text.
+
 ## Keymap
 
 | key | action |
