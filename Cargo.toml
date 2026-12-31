@@ -8,6 +8,8 @@ rust-version = "1.85"   # edition 2024; older toolchains get a clear error, not 
 
 [dependencies]
 anyhow = "1.0.105"
+# base64 encoding of image files for vision requests (data: URLs in image_url parts).
+base64 = "0.23"
 bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = { version = "0.29.0", features = ["event-stream"] }

@@ -21,8 +21,9 @@ MCP tools defined in TOML config.
   thinking level for Qwen4-style models (`reasoning_effort`, cycled at runtime with `ctrl+t`),
   server URL/token all live in one TOML file **and** are editable from the TUI at runtime.
 
-**Non-goals (v1)**: HTTP/SSE MCP transport, image/vision input, remote editors, model
-management actions (load/unload) — listed as roadmap.
+**Non-goals (v1)**: HTTP/SSE MCP transport, remote editors, model
+management actions (load/unload) — listed as roadmap. Image/vision input landed later: image file paths
+and image URLs named in a prompt are sent as multimodal `image_url` content parts (`agent/vision.rs`).
 
 ## Architecture
 

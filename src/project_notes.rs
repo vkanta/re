@@ -248,7 +248,7 @@ mod wire_tests {
         agent
             .run_turn(
                 Vec::new(),
-                "hello",
+                serde_json::json!("hello"),
                 &cfg,
                 tx,
                 Arc::new(AtomicBool::new(false)),

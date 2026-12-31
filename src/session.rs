@@ -285,7 +285,8 @@ impl Session {
     }
 }
 
-/// Title for listings: first non-empty line of the first user message, truncated.
+/// Title for listings: first non-empty line of the first user message, truncated. Multimodal
+/// (image-carrying) messages contribute their text part via [`crate::agent::content_text`].
 fn derive_title(msgs: &[Value]) -> String {
     let Some(m) = msgs
         .iter()
@@ -293,7 +294,7 @@ fn derive_title(msgs: &[Value]) -> String {
     else {
         return "(empty)".into();
     };
-    let text = m.get("content").and_then(Value::as_str).unwrap_or("");
+    let text = crate::agent::content_text(m);
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     truncate_chars(line, 60)
 }

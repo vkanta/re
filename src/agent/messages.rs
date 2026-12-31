@@ -38,6 +38,25 @@ pub(super) fn assistant_msg_with_calls(turn: &AssistantTurn) -> Value {
     msg
 }
 
+/// The readable text of a message's `content`, whichever shape it has: a plain string as-is, or a
+/// multimodal array with its text parts joined and each image replaced by an `[image]` marker (so
+/// summaries and titles say an image was there instead of dropping it silently). Non-string,
+/// non-array content yields `""`.
+pub fn content_text(m: &Value) -> String {
+    match m.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .map(|p| match p.get("type").and_then(Value::as_str) {
+                Some("text") => p.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+                _ => "[image]".to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 /// Most of a tool's output the UI keeps for display (the model still sees all of it).
 const OUTPUT_KEEP_CHARS: usize = 8_000;
 
@@ -77,5 +96,19 @@ mod tests {
             OUTPUT_KEEP_CHARS + TRUNCATION_MARKER.chars().count()
         );
         assert!(capped.ends_with(TRUNCATION_MARKER));
+    }
+
+    #[test]
+    fn content_text_handles_strings_and_multimodal_arrays() {
+        assert_eq!(content_text(&json!({"role":"user","content":"hi"})), "hi");
+        let mm = json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "look:" },
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,AA==" } }
+            ]
+        });
+        assert_eq!(content_text(&mm), "look:\n[image]");
+        assert_eq!(content_text(&json!({"role":"user"})), "");
     }
 }

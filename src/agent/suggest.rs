@@ -36,9 +36,10 @@ impl Agent {
             .iter()
             .filter(|m| matches!(role_of(m), Some("user") | Some("assistant")))
             .map(|m| {
-                let text = m.get("content").and_then(Value::as_str).unwrap_or("");
+                // Multimodal messages contribute their text (images become `[image]` markers).
+                let text = super::messages::content_text(m);
                 json!({ "role": role_of(m).unwrap_or("user"),
-                        "content": truncate_chars(text, SUGGEST_CONTEXT_CHARS) })
+                        "content": truncate_chars(&text, SUGGEST_CONTEXT_CHARS) })
             })
             .collect();
         let user = format!(

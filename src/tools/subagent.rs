@@ -217,7 +217,7 @@ impl SubagentRunner {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let outcome = tokio::time::timeout(
             self.timeout,
-            agent.run_turn(Vec::new(), &task, &cfg, tx, cancel),
+            agent.run_turn(Vec::new(), serde_json::json!(task), &cfg, tx, cancel),
         )
         .await;
         let (history, _usage, _timing) = match outcome {

@@ -13,9 +13,10 @@ mod messages;
 mod suggest;
 mod timing;
 mod turn;
+pub mod vision;
 
 pub use compact::{COMPACT_KEEP_TAIL, compaction_split, estimate_history_tokens};
-pub use messages::{cap_output, first_line};
+pub use messages::{cap_output, content_text, first_line};
 
 use std::sync::Arc;
 

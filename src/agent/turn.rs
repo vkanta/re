@@ -455,21 +455,24 @@ async fn drain_call(
 impl Agent {
     /// Run one user turn. Takes ownership of `history` (full conversation; system prompt
     /// excluded — it is prepended from `cfg`) and returns the updated history plus final
-    /// token usage. Errors are surfaced as [`AgentEvent::Note`] events so the UI always
-    /// ends up unlocked with a consistent transcript.
-    /// Run one user turn: push the prompt, then repeat model call → tools until the model answers in
-    /// prose or the turn is cancelled/failed. The bookkeeping lives in [`TurnState`] so each iteration
-    /// can be a small function; `Again` means "send that model call once more".
+    /// token usage. `user_content` is the message content: a plain string, or a multimodal
+    /// array with text and `image_url` parts (see [`crate::agent::vision`]). Errors are
+    /// surfaced as [`AgentEvent::Note`] events so the UI always ends up unlocked with a
+    /// consistent transcript.
+    ///
+    /// Push the prompt, then repeat model call → tools until the model answers in prose or the
+    /// turn is cancelled/failed. The bookkeeping lives in [`TurnState`] so each iteration can be
+    /// a small function; `Again` means "send that model call once more".
     pub async fn run_turn(
         &self,
         mut history: Vec<Value>,
-        user_input: &str,
+        user_content: Value,
         cfg: &TurnConfig,
         tx: UnboundedSender<AgentEvent>,
         cancel: Arc<AtomicBool>,
     ) -> TurnResult {
         let start_len = history.len();
-        history.push(json!({ "role": "user", "content": user_input }));
+        history.push(json!({ "role": "user", "content": user_content }));
         let mut st = TurnState::new(history, start_len);
         st.plan_mode = cfg.plan_mode;
         loop {
@@ -781,7 +784,7 @@ mod tests {
         );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let (history, _usage, _timing) = agent
-            .run_turn(vec![], "go", &test_cfg(), tx, cancel)
+            .run_turn(vec![], json!("go"), &test_cfg(), tx, cancel)
             .await
             .unwrap();
         let mut notes = Vec::new();
@@ -1027,7 +1030,7 @@ mod tests {
         agent
             .run_turn(
                 vec![],
-                "go",
+                json!("go"),
                 &test_cfg(),
                 tx,
                 Arc::new(AtomicBool::new(false)),
@@ -1376,7 +1379,7 @@ mod tests {
         agent
             .run_turn(
                 vec![],
-                "write a file",
+                json!("write a file"),
                 &cfg,
                 tx,
                 Arc::new(AtomicBool::new(false)),

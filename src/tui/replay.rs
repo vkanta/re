@@ -26,15 +26,45 @@ pub fn replay_history(history: &[Value]) -> Vec<Block> {
 }
 
 /// A user message: the prompt as shown (with `@file` mentions stripped) plus a footer listing what was
-/// attached, when anything was.
+/// attached, when anything was. Multimodal content contributes its text part; image parts are counted
+/// and named in the footer (their bytes stay out of the transcript).
 fn push_user(m: &Value, out: &mut Vec<Block>) {
-    let Some(s) = m.get("content").and_then(Value::as_str) else {
-        return;
+    // Plain strings behave exactly as before; multimodal arrays contribute their text parts only
+    // (the `[image]` marker of `content_text` would duplicate what the footer reports).
+    let s = match m.get("content") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Array(parts)) => parts
+            .iter()
+            .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return,
     };
-    let (shown, paths) = mention::split(s);
+    let images = m
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .filter(|p| crate::agent::vision::is_image_part(p))
+                .count()
+        })
+        .unwrap_or(0);
+    let (shown, paths) = mention::split(&s);
     out.push(Block::User(shown.to_string()));
+    let mut footer = String::new();
     if !paths.is_empty() {
-        out.push(Block::Footer(format!("attached {}", paths.join(" · "))));
+        footer.push_str(&format!("attached {}", paths.join(" · ")));
+    }
+    if images > 0 {
+        if !footer.is_empty() {
+            footer.push_str(" · ");
+        }
+        footer.push_str(&format!("{images} image{} sent", if images == 1 { "" } else { "s" }));
+    }
+    if !footer.is_empty() {
+        out.push(Block::Footer(footer));
     }
 }
 
@@ -171,6 +201,28 @@ mod tests {
         );
         assert_eq!(blocks.len(), 2);
     }
+    #[test]
+    fn replay_renders_multimodal_user_messages_without_their_image_bytes() {
+        let h = vec![json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "describe @a.rs" },
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } }
+            ]
+        })];
+        let blocks = replay_history(&h);
+        assert!(
+            matches!(&blocks[0], Block::User(t) if t == "describe @a.rs"),
+            "{blocks:?}"
+        );
+        assert!(
+            matches!(&blocks[1], Block::Footer(t) if t.contains("1 image sent")),
+            "{blocks:?}"
+        );
+        // The base64 blob must never reach the transcript.
+        assert!(!format!("{blocks:?}").contains("AAAA"));
+    }
+
     #[test]
     fn replay_reasoning_becomes_thinking_block() {
         let h = vec![json!({

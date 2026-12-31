@@ -138,9 +138,9 @@ async fn start_turn(app: &mut App, mut text: String, from_input: bool) -> bool {
         return false;
     };
     app.prompt_history.push(&text);
-    let model_text = push_user_block(app, &text, from_input);
+    let user_content = push_user_block(app, &text, from_input).await;
     begin_generation(app);
-    launch_agent_turn(app, model_id, model_text);
+    launch_agent_turn(app, model_id, user_content);
     true
 }
 
@@ -268,18 +268,31 @@ async fn resolve_turn_model(app: &mut App) -> Option<String> {
 }
 
 /// @path mentions: the model gets the files' contents; the transcript shows what was typed.
-/// Returns the text to send; clears the input when the turn came from it.
-fn push_user_block(app: &mut App, text: &str, from_input: bool) -> String {
+/// Image paths named in the prompt (bare or `@`-mentioned) are read and sent as vision content
+/// parts — see [`crate::agent::vision`]. Returns the user message *content* (a plain string, or a
+/// multimodal array when images were attached); clears the input when the turn came from it.
+async fn push_user_block(app: &mut App, text: &str, from_input: bool) -> serde_json::Value {
     let (model_text, attached) = mention::expand(text, &app.root);
+    // Scan the text as typed — not `model_text` — so an attached file's *contents* can never
+    // smuggle a new image path into the request. May hit the network for image URLs; that is
+    // bounded (20 s cap per image) and matches what resolve_turn_model already does inline.
+    let images = crate::agent::vision::scan(text, &app.root).await;
     app.transcript.push(Block::User(text.to_string()));
+    let mut footers: Vec<String> = Vec::new();
     if let Some(line) = mention::summary(&attached) {
-        app.transcript.push(Block::Footer(line));
+        footers.push(line);
+    }
+    if let Some(line) = crate::agent::vision::summary(&images) {
+        footers.push(line);
+    }
+    if !footers.is_empty() {
+        app.transcript.push(Block::Footer(footers.join(" · ")));
     }
     if from_input {
         app.input = Editor::default();
         app.completion.close();
     }
-    model_text
+    crate::agent::vision::user_content(&model_text, &images)
 }
 
 fn begin_generation(app: &mut App) {
@@ -295,7 +308,7 @@ fn begin_generation(app: &mut App) {
 
 /// Snapshot the request config and hand the turn to the agent in a task; the outcome comes back
 /// as `Finished` (or a `Note` + `Finished` when the task fails structurally).
-fn launch_agent_turn(app: &mut App, model_id: String, model_text: String) {
+fn launch_agent_turn(app: &mut App, model_id: String, user_content: serde_json::Value) {
     let history = std::mem::take(&mut app.history);
     let fallback_history = history.clone(); // only used if the agent task fails structurally
     let tx = app.agent_tx.clone();
@@ -330,7 +343,7 @@ fn launch_agent_turn(app: &mut App, model_id: String, model_text: String) {
     let tx_task = tx.clone(); // run_turn owns this; the outer tx sends Finished
     tokio::spawn(async move {
         match agent
-            .run_turn(history, &model_text, &cfg_snapshot, tx_task, cancel2)
+            .run_turn(history, user_content, &cfg_snapshot, tx_task, cancel2)
             .await
         {
             Ok((hist, usage, timing)) => {

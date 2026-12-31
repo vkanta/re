@@ -132,6 +132,11 @@ pub fn expand(text: &str, root: &Path) -> (String, Vec<Attachment>) {
             report.push(skip("unreadable"));
             continue;
         };
+        // Real images are the vision path's job (see agent::vision); never attach their bytes here.
+        if crate::agent::vision::sniff_mime(&bytes).is_some() {
+            report.push(skip("image — sent as image content"));
+            continue;
+        }
         if bytes.contains(&0) {
             report.push(skip("binary"));
             continue;

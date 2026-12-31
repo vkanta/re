@@ -63,6 +63,12 @@ each, 96 KB total; longer files are cut and say so, binary or out-of-workspace p
 The transcript still shows what you typed, plus a dim `attached a.rs · b.rs` line, and resumed
 sessions hide the file bodies the same way. Paths containing spaces are not offered.
 
+Images go to the model too: name an image in your prompt — a local path (`shot.png`, `/tmp/x.jpg`,
+`@docs/diagram.png`) or an image URL — and it is attached as vision content for any vision-capable model.
+PNG/JPEG/GIF/WebP are recognised by their bytes (never the file name), capped at 5 MB each and 4 per
+message; anything refused (missing, oversized, not really an image, unreachable) is named in the dim
+`attached …` footer line rather than dropped silently. Prompts without images are sent exactly as before.
+
 The input box uses the full terminal width and word-wraps (long words hard-break), growing
 up to a third of the screen — the text you send is never modified, and `↑`/`↓` move by
 visual row, keeping their column, so the caret stays reachable on wrapped lines.

@@ -66,7 +66,9 @@ pub fn render_history_for_summary(history: &[Value]) -> String {
                 } else {
                     "ASSISTANT"
                 };
-                let content = m.get("content").and_then(Value::as_str).unwrap_or("");
+                // Multimodal content renders its text parts with `[image]` markers, so the
+                // summarizer knows an image was there without ever seeing its bytes.
+                let content = super::messages::content_text(m);
                 out.push_str(&format!("{label}: {content}\n"));
                 if let Some(calls) = m.get("tool_calls").and_then(Value::as_array) {
                     for c in calls {
@@ -111,14 +113,31 @@ pub(super) fn truncate_chars(s: &str, max: usize) -> String {
     format!("{}…", s.chars().take(max).collect::<String>())
 }
 
+/// Rough token cost attributed to one attached image in [`estimate_history_tokens`]. base64 bytes
+/// are not tokens; real vision encoders spend anywhere from ~100 to well over 1k per image, so this
+/// is a middle-of-the-road figure that keeps the context meter from wildly under-reporting.
+const IMAGE_TOKEN_ESTIMATE: u64 = 1_000;
+
 /// Rough token estimate for a history (no server round-trip): ~4 chars per token plus a
 /// small per-message overhead. Used before the first usage report and after compaction,
-/// where the summarizer's own usage no longer describes the new context size.
+/// where the summarizer's own usage no longer describes the new context size. Multimodal
+/// messages count their text parts by chars and each image at [`IMAGE_TOKEN_ESTIMATE`].
 pub fn estimate_history_tokens(history: &[Value]) -> u64 {
     let mut chars = 0usize;
+    let mut images = 0u64;
     for m in history {
-        if let Some(s) = m.get("content").and_then(Value::as_str) {
-            chars += s.chars().count();
+        match m.get("content") {
+            Some(serde_json::Value::String(s)) => chars += s.chars().count(),
+            Some(serde_json::Value::Array(parts)) => {
+                for p in parts {
+                    if super::vision::is_image_part(p) {
+                        images += 1;
+                    } else if let Some(t) = p.get("text").and_then(Value::as_str) {
+                        chars += t.chars().count();
+                    }
+                }
+            }
+            _ => {}
         }
         if let Some(calls) = m.get("tool_calls").and_then(Value::as_array) {
             for c in calls {
@@ -128,7 +147,7 @@ pub fn estimate_history_tokens(history: &[Value]) -> u64 {
             }
         }
     }
-    chars as u64 / 4 + history.len() as u64
+    chars as u64 / 4 + history.len() as u64 + images * IMAGE_TOKEN_ESTIMATE
 }
 
 impl Agent {
@@ -310,6 +329,24 @@ mod tests {
         assert!(e_big > e_small * 10);
         // ~4 chars/token + 1 per message
         assert_eq!(e_small, 5 / 4 + 1);
+    }
+
+    #[test]
+    fn multimodal_content_counts_text_and_a_fixed_cost_per_image() {
+        let with_image = vec![json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "hello" },
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,".to_string() + &"A".repeat(100_000) } }
+            ]
+        })];
+        // The base64 blob must not be counted as text — only the fixed per-image estimate plus the
+        // 5-char text part.
+        assert_eq!(estimate_history_tokens(&with_image), 5 / 4 + 1 + IMAGE_TOKEN_ESTIMATE);
+        // And the summarizer sees a marker, never the bytes.
+        let text = render_history_for_summary(&with_image);
+        assert!(text.contains("[image]"), "{text}");
+        assert!(!text.contains("AAAA"), "{text}");
     }
 
     #[test]

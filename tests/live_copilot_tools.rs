@@ -41,7 +41,7 @@ async fn tool_round_trip_against_copilot() {
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let (hist, _, _) = agent
-        .run_turn(vec![], &std::env::var("RE_LIVE_PROMPT").unwrap_or_else(|_| "Use the read tool on Cargo.toml with end_line 3, then tell me the package name in one sentence.".into()), &cfg, tx, Arc::new(AtomicBool::new(false)))
+        .run_turn(vec![], serde_json::json!(std::env::var("RE_LIVE_PROMPT").unwrap_or_else(|_| "Use the read tool on Cargo.toml with end_line 3, then tell me the package name in one sentence.".into())), &cfg, tx, Arc::new(AtomicBool::new(false)))
         .await
         .unwrap();
     let mut starts = 0;

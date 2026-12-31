@@ -19,6 +19,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Streaming fences show their source until closed; anything unparseable or too narrow falls back to plain
   code lines — never worse than before. The `OUTPUT_FORMAT` contract now tells the model about both fences.
 
+- **Vision input: images named in a prompt are sent to the model.** Any image reference in your message —
+  a local path (`screenshot.png`, `/tmp/shot.jpg`, `@`-mentions included) or an image URL (any `http(s)`
+  link with an image extension anywhere in it, CDN/wikia `/revision/latest?cb=…` forms included) — is read
+  from disk or fetched and attached as an OpenAI-style multimodal content part (`image_url` with a
+  `data:<mime>;base64,…` URL, i.e. exactly what `base64 -w 0 image.png` produces; data URLs rather than the
+  remote link because local inference servers generally cannot fetch images themselves). PNG/JPEG/GIF/WebP
+  are recognised by magic bytes — never the extension, Content-Type or file name alone — capped at 5 MB each
+  and 4 per message; remote fetches time out after 20 s and refuse as soon as the first bytes prove they are
+  not an image, so pasting an ordinary web link costs nothing. Anything refused is reported in the transcript
+  footer, never dropped silently. Works with any vision-capable model (Qwen4 and friends); text-only prompts
+  keep sending plain-string messages exactly as before. Session resume, compaction summaries and the context
+  meter all handle image-carrying history (images count as a fixed token estimate; their bytes never reach
+  the transcript or the summarizer).
+
+### Changed
+
+- `@`-mentioning an image file no longer reports it as "skipped: binary" — it is handed to the vision path
+  and reported as attached image content.
+
 ## [0.10.0] - 2026-12-24
 
 ### Added
