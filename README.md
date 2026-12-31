@@ -79,6 +79,11 @@ streaming, too narrow, or not valid Mermaid shows its source as ordinary code �
 
 [![Mermaid diagrams rendered in the re transcript — click to watch the screencast](assets/mermaid-poster.png)](assets/mermaid.mp4)
 
+3D meshes render natively too: a ` ```wireframe ` fence draws a mesh as see-through edge lines, and a
+` ```quadmesh ` fence shades its faces (hidden surfaces removed). Inside the fence you list vertices
+(`v x y z`) and faces (`f i j k` triangles or `f i j k l` quads); a fence that is still streaming, too
+narrow, or malformed shows its source as ordinary code — same fallback as Mermaid.
+
 ## Keymap
 
 | key | action |

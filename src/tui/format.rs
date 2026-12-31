@@ -7,10 +7,10 @@
 //! degrades to plain text rather than breaking — the model may ignore the contract, and a
 //! half-streamed line (unclosed fence or emphasis) re-renders correctly once it completes.
 //!
-//! One fence language gets special treatment: ` ```mermaid `. A closed mermaid block is rendered
-//! as a terminal diagram via [`super::mermaid`] instead of showing raw syntax; while the fence is
-//! still streaming, and whenever rendering fails, the body shows as ordinary muted code — so the
-//! view is never worse than plain text.
+//! One area gets special treatment: diagram fences. A closed ```mermaid, ```wireframe or
+//! ```quadmesh block is rendered as a terminal drawing via [`super::mermaid`] / [`super::mesh`]
+//! instead of showing raw syntax; while the fence is still streaming, and whenever rendering
+//! fails, the body shows as ordinary muted code — so the view is never worse than plain text.
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -18,12 +18,12 @@ use ratatui::text::{Line, Span};
 use super::theme::Theme;
 
 /// Render one assistant message into styled lines. `pane_width` is the transcript column width in
-/// cells (0 when not measured yet); it only affects mermaid diagrams, which are laid out to fit.
+/// cells (0 when not measured yet); it only affects diagrams, which are laid out to fit.
 pub fn render(md: &str, theme: &Theme, pane_width: u16) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = vec![];
-    // Fence state: the language of the fence we are inside ("" = plain code). A mermaid block is
+    // Fence state: the language of the fence we are inside ("" = plain code). A diagram block is
     // buffered separately — its lines stream in as muted code, and when the closing fence arrives
-    // the provisional range is replaced by the rendered diagram (or kept, if rendering failed).
+    // the provisional range is replaced by the rendered drawing (or kept, if rendering failed).
     let mut lang: Option<&str> = None;
     let mut diagram_src: Vec<&str> = vec![];
     let mut diagram_start = 0usize;
@@ -33,16 +33,16 @@ pub fn render(md: &str, theme: &Theme, pane_width: u16) -> Vec<Line<'static>> {
             match lang {
                 None => {
                     let l = fence_lang(t);
-                    if l == "mermaid" {
+                    if is_diagram(l) {
                         diagram_src.clear();
                         diagram_start = out.len();
                     }
                     lang = Some(l);
                 }
-                Some("mermaid") => {
-                    // Closing fence: swap the provisional source lines for a diagram when possible.
+                Some(l) if is_diagram(l) => {
+                    // Closing fence: swap the provisional source lines for a drawing when possible.
                     let src = diagram_src.join("\n");
-                    if let Some(lines) = super::mermaid::render(&src, pane_width) {
+                    if let Some(lines) = render_diagram(l, &src, pane_width) {
                         out.truncate(diagram_start);
                         push_diagram(&mut out, &lines, theme);
                     }
@@ -53,7 +53,7 @@ pub fn render(md: &str, theme: &Theme, pane_width: u16) -> Vec<Line<'static>> {
             continue; // fence markers themselves are not displayed
         }
         if let Some(l) = lang {
-            if l == "mermaid" {
+            if is_diagram(l) {
                 diagram_src.push(raw);
             }
             out.push(Line::from(Span::styled(
@@ -76,13 +76,28 @@ pub fn render(md: &str, theme: &Theme, pane_width: u16) -> Vec<Line<'static>> {
     out
 }
 
-/// The fence's info string, lowercased: "```mermaid" → "mermaid", anything else → "".
+/// The fence's info string mapped to a diagram language we render natively, lowercased:
+/// "```wireframe" → "wireframe"; anything else → "".
 fn fence_lang(t: &str) -> &'static str {
     let info = t.trim_start_matches(['`', '~']).trim();
-    if info.eq_ignore_ascii_case("mermaid") {
-        "mermaid"
-    } else {
-        ""
+    ["mermaid", "wireframe", "quadmesh"]
+        .into_iter()
+        .find(|l| info.eq_ignore_ascii_case(l))
+        .unwrap_or("")
+}
+
+/// Fence languages this renderer draws natively; everything else shows as plain code.
+fn is_diagram(lang: &str) -> bool {
+    matches!(lang, "mermaid" | "wireframe" | "quadmesh")
+}
+
+/// Draw one buffered diagram fence with the renderer for its language.
+fn render_diagram(lang: &str, src: &str, pane_width: u16) -> Option<Vec<String>> {
+    match lang {
+        "mermaid" => super::mermaid::render(src, pane_width),
+        "wireframe" => super::mesh::render(src, pane_width, false),
+        "quadmesh" => super::mesh::render(src, pane_width, true),
+        _ => None,
     }
 }
 
@@ -431,6 +446,49 @@ mod tests {
     fn mermaid_language_tag_is_case_insensitive() {
         let lines = render("```Mermaid\nflowchart TD\n  A --> B\n```", &dark(), 100);
         assert!(!lines.iter().any(|l| text(l).contains("-->")));
+    }
+
+    const MESH: &str = "v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\nf 0 1 2 3";
+
+    #[test]
+    fn a_closed_wireframe_fence_renders_a_drawing_instead_of_source() {
+        let lines = render(
+            &format!("before\n```wireframe\n{MESH}\n```\nafter"),
+            &dark(),
+            100,
+        );
+        let all = lines.iter().map(|l| text(l)).collect::<Vec<_>>().join("\n");
+        assert!(all.starts_with("before") && all.ends_with("after"));
+        assert!(
+            !all.contains("v -1"),
+            "the drawing replaced the source:\n{all}"
+        );
+        assert!(lines.len() > 3, "a mesh fence draws several rows:\n{all}");
+    }
+
+    #[test]
+    fn a_closed_quadmesh_fence_replaces_its_source_too() {
+        let lines = render(&format!("```quadmesh\n{MESH}\n```"), &dark(), 100);
+        assert!(!lines.iter().any(|l| text(l).contains("f 0 1 2 3")));
+        assert!(lines.len() > 3);
+    }
+
+    #[test]
+    fn an_unrenderable_mesh_fence_falls_back_to_the_raw_source() {
+        let lines = render("```wireframe\nnot a mesh <<<\n```", &dark(), 100);
+        assert!(lines.iter().any(|l| text(l).contains("not a mesh")));
+    }
+
+    #[test]
+    fn a_streaming_mesh_fence_shows_its_source_until_closed() {
+        let lines = render("```quadmesh\nv -1 -1 -1\nv 1", &dark(), 100);
+        assert!(lines.iter().any(|l| text(l).contains("v -1 -1 -1")));
+    }
+
+    #[test]
+    fn mesh_language_tags_are_case_insensitive() {
+        let lines = render(&format!("```QuadMesh\n{MESH}\n```"), &dark(), 100);
+        assert!(!lines.iter().any(|l| text(l).contains("f 0 1 2 3")));
     }
 
     #[test]

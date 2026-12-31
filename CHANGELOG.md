@@ -6,6 +6,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Native wireframe & quad-mesh rendering.** Two new fence languages draw 3D meshes as terminal art: a
+  ` ```wireframe ` fence renders every edge as a slope-character line (see-through, `+` at each vertex); a
+  ` ```quadmesh ` fence fills faces instead — quads split into two triangles — with flat Lambertian shading
+  through a z-buffer, so hidden surfaces are removed and the mesh reads as a solid object. Face seams are
+  deliberately not overdrawn in quad mode: on an organic mesh they turn the silhouette into noise (topology
+  is what the wireframe mode is for). The format is minimal: one `v x y z` vertex per line, then `f i j k [l]`
+  faces counting vertices in order (`#` comments allowed). Meshes are projected at a fixed yaw/pitch, scaled to
+  the transcript pane (capped at 26 rows), and cached per (width, mode, source) like Mermaid diagrams.
+  Streaming fences show their source until closed; anything unparseable or too narrow falls back to plain
+  code lines — never worse than before. The `OUTPUT_FORMAT` contract now tells the model about both fences.
+
 ## [0.10.0] - 2026-12-24
 
 ### Added

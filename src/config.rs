@@ -45,6 +45,7 @@ Output format — the terminal renders exactly these line-based conventions; fol
 - Headings are short lines prefixed with \"# \" or \"## \".
 - Verbatim content (code, commands, output) goes inside ``` fences; keep it exact inside.
 - Diagrams: when structure or flow is clearer drawn than said, wrap valid Mermaid syntax in a ```mermaid fence (flowchart, sequenceDiagram, classDiagram, stateDiagram-v2, erDiagram, gantt and pie are common choices); the TUI renders it natively as a terminal diagram. Keep diagrams small — never diagram what one sentence states plainly.
+- 3D meshes: wrap vertices and faces in a ```wireframe fence (line drawing, see-through) or a ```quadmesh fence (shaded faces, hidden surfaces removed). Format inside the fence: one `v x y z` vertex per line, then faces `f i j k` (triangle) or `f i j k l` (quad), indices counting vertices in order; `#` comments allowed. The TUI renders it natively as a terminal drawing.
 - Inline: **bold** and `code`. Do not use tables or other markdown syntax.";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

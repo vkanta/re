@@ -72,6 +72,7 @@ via `spawn_blocking`; `bash` is async-native with a per-call timeout (default 60
 | `tui/mention.rs` | `@path` expansion on send: workspace-only, text-only, size-capped; `split` hides the bodies when a session is replayed |
 | `tui/toollabel.rs` | compact tool-row labels (`read src/a.rs:10-40`) from the truncated JSON preview; expanded-output line capping |
 | `tui/mermaid.rs` | native rendering of ` ```mermaid ` fences in assistant answers: `merman` (headless pure-Rust Mermaid; dependency trimmed to the parsers + ASCII target, no SVG engines) lays a diagram out within the transcript pane width — `Paragraph` wrapping would mangle box-drawing — with a per-thread (width, source) cache so layout runs once per diagram, not once per frame. Unparseable input or too-narrow panes return `None` and the caller shows the raw fence body |
+| `tui/mesh.rs` | native rendering of ` ```wireframe ` / ` ```quadmesh ` fences: `v x y z` vertices and `f i j k [l]` faces are parsed, rotated (fixed yaw/pitch) and projected onto a character canvas fitted to the pane width — wireframe draws every edge see-through with `+` at vertices; quad mesh splits quads into triangles and fills them with flat Lambertian shading through a z-buffer (hidden surfaces removed), face seams deliberately not overdrawn so organic silhouettes stay clean. Per-thread cache like mermaid; unparseable input or too-narrow panes return `None` and the caller shows the raw fence body |
 | `tui/scroll.rs` | transcript block offsets and previous/next-prompt jumps |
 
 ## Config schema (`~/.config/re/config.toml`)
@@ -369,7 +370,8 @@ down; the ceiling test asserts an 800-block streaming frame stays well inside a 
 Layout: title bar (model, thinking level, session; `ctx N%` when the sidebar is hidden) ·
 transcript (scrollable, word-wrapped) · input box · status line. Transcript blocks: user
 prompt, thinking (open while streaming, folded to one line afterwards), assistant text
-(` ```mermaid ` fences inside it render as terminal diagrams via `tui/mermaid.rs`; anything that
+(` ```mermaid ` fences inside it render as terminal diagrams via `tui/mermaid.rs`, and
+` ```wireframe `/` ```quadmesh ` fences draw 3D meshes via `tui/mesh.rs`; anything that
 will not parse shows as ordinary code), tool
 rows (`✓ read src/a.rs:1-40`, optional `+N −M` diff stats, one-line summary or — with `alt+e` —
 up to 40 lines of the result), a dim per-turn footer (`1.8k in · 220 out · 41 tok/s · 3.2s`)

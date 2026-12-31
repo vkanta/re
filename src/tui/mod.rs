@@ -18,6 +18,7 @@ mod histsearch;
 mod keys;
 mod mention;
 mod mermaid;
+mod mesh;
 mod models;
 mod queue;
 mod render;
