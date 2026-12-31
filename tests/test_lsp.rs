@@ -332,7 +332,8 @@ fn builtin_table_covers_common_languages() {
         ("c.ts", "tsc-lsp"),
         ("d.jsx", "tsc-lsp"),
         ("e.mjs", "tsc-lsp"),
-        ("main.go", "gopls"),
+        // go-analyzer leads `.go` when installed; gopls is the full-featured fallback.
+        ("main.go", "go-analyzer"),
         ("site.css", "vscode-css-language-server"),
         ("app.scss", "vscode-css-language-server"),
         ("index.html", "vscode-html-language-server"),

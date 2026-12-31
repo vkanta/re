@@ -55,6 +55,16 @@ const BUILTINS: &[LangServer] = &[
         command: "pylsp",
         args: &[],
     },
+    // First for `.go` when installed (../go-analyzer): diagnostics-only, but disk is its source
+    // of truth — it re-reads files on save/watch/external-change and republishes without being
+    // told, so its counts never go stale behind an edit made by a tool. gopls follows as the
+    // full-featured fallback; a config override for `go` wins over both.
+    LangServer {
+        name: "go-analyzer",
+        extensions: &["go"],
+        command: "go-analyzer",
+        args: &[],
+    },
     LangServer {
         name: "gopls",
         extensions: &["go"],

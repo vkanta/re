@@ -55,6 +55,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no longer go stale after tool-driven edits. pyright/pylsp remain as fallbacks (re tries candidates in order,
   first one on `$PATH` wins), and a `[lsp.commands.py]` override still takes precedence over all three.
 
+- **`go-analyzer` leads `.go` when it is on `$PATH`.** The Go sibling of py-analyzer (project `../go-analyzer`,
+  same architecture line for line): unused imports and duplicate package-level declarations are reported as the
+  compile errors they are in real Go, bare statement-initial `append(...)` as the classic lost-growth bug, plus
+  lexer-level syntax errors — all with the same never-stale freshness guarantee. gopls remains as the
+  full-featured fallback, and a `[lsp.commands.go]` override takes precedence over both.
+
 ## [0.10.0] - 2026-12-24
 
 ### Added
