@@ -29,7 +29,7 @@ pub struct LspManager {
     /// answers navigation queries with nothing — see [`LspManager::request_for`].
     started_at: Mutex<HashMap<String, std::time::Instant>>,
     /// Extensions whose candidates are all missing from `$PATH` → sidebar hint
-    /// ("py: install pyright-langserver/pylsp"). Logged once per extension.
+    /// ("py: install py-analyzer/pyright-langserver/pylsp"). Logged once per extension.
     missing: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     /// Servers whose start failed this session → first line of the reason. A failed server is
     /// not retried on every edit (a start can cost the full `initialize` wait) and is listed

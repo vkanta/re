@@ -18,6 +18,16 @@ const BUILTINS: &[LangServer] = &[
         command: "rust-analyzer",
         args: &[],
     },
+    // First for `.py` when installed (../py-analyzer): diagnostics-only, but disk is its source
+    // of truth — it re-reads files on save/watch/external-change and republishes without being
+    // told, so its counts never go stale behind an edit made by a tool. pyright/pylsp follow as
+    // the full type-checking fallbacks; a config override for `py` wins over all three.
+    LangServer {
+        name: "py-analyzer",
+        extensions: &["py"],
+        command: "py-analyzer",
+        args: &[],
+    },
     LangServer {
         name: "pyright",
         extensions: &["py", "pyi"],

@@ -42,7 +42,13 @@ pub fn render(md: &str, theme: &Theme, pane_width: u16) -> Vec<Line<'static>> {
                 Some(l) if is_diagram(l) => {
                     // Closing fence: swap the provisional source lines for a drawing when possible.
                     let src = diagram_src.join("\n");
-                    if let Some(lines) = render_diagram(l, &src, pane_width) {
+                    if l == "wireframe" {
+                        // Depth-cued mode: near/mid/far cells get accent/body/muted colours.
+                        if let Some(drawing) = super::mesh::render_styled(&src, pane_width, false) {
+                            out.truncate(diagram_start);
+                            push_styled_diagram(&mut out, &drawing, theme);
+                        }
+                    } else if let Some(lines) = render_diagram(l, &src, pane_width) {
                         out.truncate(diagram_start);
                         push_diagram(&mut out, &lines, theme);
                     }
@@ -91,11 +97,11 @@ fn is_diagram(lang: &str) -> bool {
     matches!(lang, "mermaid" | "wireframe" | "quadmesh")
 }
 
-/// Draw one buffered diagram fence with the renderer for its language.
+/// Draw one buffered diagram fence with the renderer for its language (wireframe is handled by
+/// its caller — it needs the styled grid, not plain lines).
 fn render_diagram(lang: &str, src: &str, pane_width: u16) -> Option<Vec<String>> {
     match lang {
         "mermaid" => super::mermaid::render(src, pane_width),
-        "wireframe" => super::mesh::render(src, pane_width, false),
         "quadmesh" => super::mesh::render(src, pane_width, true),
         _ => None,
     }
@@ -107,6 +113,47 @@ fn push_diagram(out: &mut Vec<Line<'static>>, lines: &[String], theme: &Theme) {
     for l in lines {
         out.push(Line::from(Span::styled(format!("  {l}"), style)));
     }
+}
+
+/// A depth-cued wireframe drawing: near edges in accent, mid in body colour, far in muted — the
+/// brightness falloff that separates the front grid from the back one (merman's per-cell colour
+/// idea). Consecutive same-tier cells become a single span; indented like code blocks.
+fn push_styled_diagram(
+    out: &mut Vec<Line<'static>>,
+    drawing: &[Vec<(char, super::mesh::Tier)>],
+    theme: &Theme,
+) {
+    for row in drawing {
+        let mut spans = vec![Span::raw("  ")];
+        let mut run = String::new();
+        let mut cur_tier: Option<super::mesh::Tier> = None;
+        for &(ch, tier) in row {
+            if cur_tier == Some(tier) {
+                run.push(ch);
+                continue;
+            }
+            if let (Some(t), true) = (cur_tier, !run.is_empty()) {
+                spans.push(styled_run(&run, t, theme));
+            }
+            run.clear();
+            run.push(ch);
+            cur_tier = Some(tier);
+        }
+        if let Some(t) = cur_tier.filter(|_| !run.is_empty()) {
+            spans.push(styled_run(&run, t, theme));
+        }
+        out.push(Line::from(spans));
+    }
+}
+
+/// One run of same-tier cells as a styled span.
+fn styled_run(text: &str, tier: super::mesh::Tier, theme: &Theme) -> Span<'static> {
+    let style = match tier {
+        super::mesh::Tier::Near => theme.accent_style(),
+        super::mesh::Tier::Mid => theme.base(),
+        super::mesh::Tier::Far => theme.muted_style(),
+    };
+    Span::styled(text.to_string(), style)
 }
 
 /// One-line stand-in for a finished thinking block: `⚡ thinking · ~142 tokens · alt+t to expand`.
@@ -464,6 +511,31 @@ mod tests {
             "the drawing replaced the source:\n{all}"
         );
         assert!(lines.len() > 3, "a mesh fence draws several rows:\n{all}");
+    }
+
+    #[test]
+    fn a_wireframe_fence_colours_its_cells_by_depth_tier() {
+        // A cube has real depth spread (unlike the flat-quad MESH above): near edges keep the
+        // accent colour while farther tiers use body/muted — the transcript's glow falloff.
+        let cube = "v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\nv -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\nf 0 1 2 3\nf 4 5 6 7\nf 0 1 5 4\nf 2 3 7 6\nf 1 2 6 5\nf 0 3 7 4";
+        let theme = dark();
+        let lines = render(&format!("```wireframe\n{cube}\n```"), &theme, 100);
+        // Drawing rows are indent + one span per same-tier run.
+        let drawing: Vec<&Line> = lines
+            .iter()
+            .filter(|l| !text(l).trim().is_empty() && l.spans.len() > 1)
+            .collect();
+        assert!(!drawing.is_empty(), "no styled drawing rows");
+        let fgs: std::collections::HashSet<_> = drawing
+            .iter()
+            .flat_map(|l| l.spans.iter().skip(1))
+            .filter_map(|s| s.style.fg)
+            .collect();
+        assert!(fgs.len() >= 2, "depth tiers use more than one colour: {fgs:?}");
+        assert!(
+            fgs.contains(&theme.accent),
+            "near edges keep the accent colour: {fgs:?}"
+        );
     }
 
     #[test]

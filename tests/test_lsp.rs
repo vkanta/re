@@ -326,7 +326,8 @@ fn builtin_table_covers_common_languages() {
     let cfg = re::config::LspConfig::default();
     for (file, expected) in [
         ("a.rs", "rust-analyzer"),
-        ("b.py", "pyright"),
+        // py-analyzer leads `.py` when installed; the type checkers are the fallbacks.
+        ("b.py", "py-analyzer"),
         // TypeScript 7's own `tsc --lsp` first; typescript-language-server is the fallback
         ("c.ts", "tsc-lsp"),
         ("d.jsx", "tsc-lsp"),
@@ -648,8 +649,9 @@ fn a_failed_candidate_hands_over_to_the_next_one() {
     let dir = std::env::temp_dir().join("re-test-lsp-handover");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // `.py` has two built-in candidates (pyright-langserver, then pylsp). Put two stand-in
-    // binaries on a private PATH: the first crashes, the second is the fake server.
+    // `.py` has three built-in candidates (py-analyzer, pyright-langserver, pylsp). Put stand-in
+    // binaries for all of them on a private PATH — hermetic whatever else is installed: the two
+    // first crash, the third is the fake server that must take over.
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let write_exec = |name: &str, body: String| {
@@ -659,10 +661,12 @@ fn a_failed_candidate_hands_over_to_the_next_one() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
     let starts = dir.join("starts.txt");
-    write_exec(
-        "pyright-langserver",
-        format!("#!/bin/sh\necho x >> {}\nexit 1\n", starts.display()),
-    );
+    for name in ["py-analyzer", "pyright-langserver"] {
+        write_exec(
+            name,
+            format!("#!/bin/sh\necho x >> {}\nexit 1\n", starts.display()),
+        );
+    }
     let fake = dir.join("fake_ls.py");
     std::fs::write(&fake, FAKE_SERVER).unwrap();
     write_exec(
@@ -704,8 +708,8 @@ fn a_failed_candidate_hands_over_to_the_next_one() {
         let tried = std::fs::read_to_string(&starts).unwrap_or_default();
         assert_eq!(
             tried.len(),
-            2,
-            "pyright-langserver was started {} times, want once (2 bytes)",
+            4,
+            "py-analyzer and pyright-langserver were started {} times, want once each (4 bytes)",
             tried.len() / 2
         );
         let st = mgr.status().await;
@@ -714,13 +718,15 @@ fn a_failed_candidate_hands_over_to_the_next_one() {
             vec!["pylsp"],
             "{st:?}"
         );
-        assert!(
-            mgr.missing_hints()
-                .iter()
-                .any(|h| h.starts_with("pyright: failed to start")),
-            "{:?}",
-            mgr.missing_hints()
-        );
+        for failed in ["py-analyzer", "pyright"] {
+            assert!(
+                mgr.missing_hints()
+                    .iter()
+                    .any(|h| h.starts_with(&format!("{failed}: failed to start"))),
+                "{failed} failure hint missing: {:?}",
+                mgr.missing_hints()
+            );
+        }
     });
     unsafe { std::env::set_var("PATH", old_path) };
     std::fs::remove_dir_all(&dir).ok();

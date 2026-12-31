@@ -7,12 +7,18 @@
 //! deliberately *not* overdrawn in quad mode: on an organic mesh they turn the silhouette into
 //! noise (topology is what the wireframe mode is for).
 //!
-//! Fence format (both languages): one `v x y z` vertex per line, then faces `f i j k` (triangle) or
-//! `f i j k l` (quad); indices count vertices in declaration order. Blank lines and `#` / `//`
-//! comments are ignored. Rendering is best-effort with the same contract as [`super::mermaid`]:
-//! anything unparseable, degenerate, or too narrow returns [`None`] and the caller keeps showing
-//! the raw fence body, so a broken mesh never hides what the model wrote. Results are cached per
-//! thread keyed by (width, mode, source), mirroring the mermaid cache policy.
+//! Wireframe quality follows the tricks that make merman's diagrams read cleanly, adapted to true
+//! diagonals (a projected 3D edge has no orthogonal route):
+//! - **depth cueing** — each cell remembers how near it is; near edges keep solid slope glyphs,
+//!   mid edges go dashed, far edges fade to sparse dots, so the front grid pops and the back grid
+//!   recedes instead of merging into a wire mess (the falloff the reference renders have);
+//! - **depth-priority compositing** — strokes carry per-cell state (merman's mask idea, adapted:
+//!   its diagrams are sparse enough for `┼`-style junction glyphs, a projected mesh is dense
+//!   enough that markers would be polka): nearer strokes overwrite farther ones, vertex markers
+//!   are protected, same-layer crossings keep the first writer — stable, unbroken front lines;
+//! - **per-cell tiers out** — [`render_styled`] hands the caller a `(glyph, Tier)` grid so the
+//!   transcript can colour near/mid/far runs (accent / body / muted); plain [`render`] is the
+//!   glyph-only projection of it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,7 +40,20 @@ const PITCH: f64 = 20f64.to_radians();
 /// Direction the quad-mesh shading light comes from (world space).
 const LIGHT: [f64; 3] = [-0.4, 0.8, 0.5];
 
-type MeshCache = HashMap<(usize, bool, String), Option<Vec<String>>>;
+/// How close a drawn cell is to the camera — wireframe depth cueing and transcript colouring both
+/// key off it. Quad-mesh cells are uniformly [`Tier::Near`] (the z-buffer already separates them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Near,
+    Mid,
+    Far,
+}
+
+/// One rendered drawing: rows of `(glyph, depth tier)` cells. Plain-text callers drop the tiers;
+/// [`super::format`] turns them into accent / body / muted spans.
+pub type StyledDrawing = Vec<Vec<(char, Tier)>>;
+
+type MeshCache = HashMap<(usize, bool, String), Option<StyledDrawing>>;
 
 thread_local! {
     /// Failures are cached too so an unrenderable fence is not re-parsed on every frame it stays
@@ -42,10 +61,22 @@ thread_local! {
     static CACHE: RefCell<MeshCache> = RefCell::new(HashMap::new());
 }
 
-/// Render one mesh fence into terminal lines that fit a `pane_width`-cell transcript column.
+/// Render one mesh fence into plain terminal lines that fit a `pane_width`-cell transcript column.
 /// `quad` selects the shaded quad-mesh mode; otherwise edges are drawn wireframe-style.
 /// Returns `None` when the source cannot be parsed or laid out — the caller then shows the raw body.
 pub fn render(source: &str, pane_width: u16, quad: bool) -> Option<Vec<String>> {
+    render_styled(source, pane_width, quad).map(|drawing| {
+        drawing
+            .iter()
+            .map(|row| row.iter().map(|(ch, _)| *ch).collect())
+            .collect()
+    })
+}
+
+/// [`render`]'s styled sibling: the same drawing with a depth tier per cell, for callers that can
+/// colour cells (see [`super::format::push_styled_diagram`]). Same contract — `None` means show
+/// the raw fence body.
+pub fn render_styled(source: &str, pane_width: u16, quad: bool) -> Option<StyledDrawing> {
     // Two cells of indent are added by the caller; keep a cell in hand for safety.
     let width = if pane_width >= MIN_PANE_WIDTH {
         pane_width as usize - 4
@@ -120,13 +151,22 @@ struct Proj {
     depth: f64,
 }
 
-/// Character grid plus an optional depth buffer (quad mode) for hidden-surface removal.
+/// Character grid plus optional per-cell state: a z-buffer for quad-mode hidden-surface removal,
+/// and (wireframe mode) an orientation-ink mask for junction merging plus a depth tier per cell.
 struct Canvas {
     cols: usize,
     rows: usize,
     cells: Vec<char>,
     zbuf: Option<Vec<f64>>,
+    ink: Option<Vec<u8>>,
+    tint: Option<Vec<u8>>,
 }
+
+/// Per-cell ink state for wireframe compositing: nothing drawn yet, a stroke, or a forced marker
+/// (a vertex `+`, which strokes never overwrite).
+const INK_EMPTY: u8 = 0;
+const INK_STROKE: u8 = 1;
+const INK_MARK: u8 = 2;
 
 impl Canvas {
     fn new(cols: usize, rows: usize, quad: bool) -> Self {
@@ -136,6 +176,8 @@ impl Canvas {
             rows,
             cells: vec![' '; n],
             zbuf: quad.then(|| vec![f64::INFINITY; n]),
+            ink: (!quad).then(|| vec![INK_EMPTY; n]),
+            tint: (!quad).then(|| vec![0u8; n]),
         }
     }
 
@@ -144,10 +186,40 @@ impl Canvas {
         (col < self.cols && row < self.rows).then_some(row * self.cols + col)
     }
 
-    /// Plot unconditionally (wireframe mode: every edge shows, see-through).
-    fn plot(&mut self, col: i64, row: i64, ch: char) {
-        if let Some(i) = self.get(col.max(0) as usize, row.max(0) as usize) {
-            self.cells[i] = ch;
+    /// One stroke cell with depth-priority compositing (merman's per-cell mask idea, adapted to
+    /// 3D): an empty cell takes the stroke; a *nearer* stroke overwrites whatever is there; a
+    /// farther one never clobbers. Same-layer crossings keep the first writer — stable across
+    /// renders, and no junction-glyph polka on dense grids where every cell would otherwise
+    /// become a marker (merman's diagrams are sparse enough for `┼`-style joins; a projected
+    /// mesh is not). Vertex markers are protected.
+    fn plot_stroke(&mut self, col: i64, row: i64, ch: char, tier: u8) {
+        let Some(i) = self.get(col.max(0) as usize, row.max(0) as usize) else {
+            return;
+        };
+        match &mut self.ink {
+            None => self.cells[i] = ch, // quad mode: no masks, plain write
+            Some(ink) => {
+                let tints = self.tint.as_mut().unwrap();
+                if ink[i] == INK_EMPTY || (tier < tints[i] && ink[i] == INK_STROKE) {
+                    self.cells[i] = ch;
+                    ink[i] = INK_STROKE;
+                    tints[i] = tier;
+                }
+            }
+        }
+    }
+
+    /// Forced marker (wireframe vertices): wins over whatever stroke is there.
+    fn plot_vertex(&mut self, col: i64, row: i64, ch: char, tier: u8) {
+        let Some(i) = self.get(col.max(0) as usize, row.max(0) as usize) else {
+            return;
+        };
+        self.cells[i] = ch;
+        if let Some(ink) = &mut self.ink {
+            ink[i] = INK_MARK;
+        }
+        if let Some(tint) = &mut self.tint {
+            tint[i] = tier;
         }
     }
 
@@ -167,7 +239,7 @@ impl Canvas {
 }
 
 /// Full pipeline: project, rasterize (wireframe edges or shaded faces), trim to content.
-fn draw(mesh: &Mesh, width: usize, quad: bool) -> Option<Vec<String>> {
+fn draw(mesh: &Mesh, width: usize, quad: bool) -> Option<StyledDrawing> {
     let proj = project(mesh, width)?;
     let cols = proj.iter().map(|p| p.col).fold(0.0_f64, f64::max).ceil() as usize + 1;
     let rows = proj.iter().map(|p| p.row).fold(0.0_f64, f64::max).ceil() as usize + 1;
@@ -177,13 +249,25 @@ fn draw(mesh: &Mesh, width: usize, quad: bool) -> Option<Vec<String>> {
         // seam lines turn the silhouette into noise. Topology is the wireframe mode's job.
         fill_faces(mesh, &proj, &mut canvas);
     } else {
+        let (dmin, dmax) = extent(proj.iter().map(|p| p.depth)).unwrap_or((0.0, 1.0));
         for face in &mesh.faces {
             for (i, j) in face_pairs(face) {
-                plot_edge(&mut canvas, proj[i], proj[j]);
+                plot_edge(&mut canvas, proj[i], proj[j], dmin, dmax);
             }
         }
         for p in &proj {
-            canvas.plot(p.col.round() as i64, p.row.round() as i64, '+');
+            let tier = tier_of(depth_t(p.depth, dmin, dmax));
+            // Markers follow the depth cue too: only near vertices get a `+` anchor — on a dense
+            // mesh every joint would otherwise become polka (the reference renders' bright points
+            // are exactly where the *front* grid meets).
+            if tier == 0 {
+                canvas.plot_vertex(
+                    p.col.round() as i64,
+                    p.row.round() as i64,
+                    '+',
+                    tier,
+                );
+            }
         }
     }
     trim(&canvas)
@@ -236,20 +320,62 @@ fn face_pairs(face: &[usize]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// Draw one wireframe edge as a slope-character line (wireframe mode only; quad
-/// mode is pure shading — seam lines would turn an organic silhouette into noise).
-fn plot_edge(canvas: &mut Canvas, a: Proj, b: Proj) {
-    let ch = slope_char(
-        (b.col - a.col).round() as i64,
-        (b.row - a.row).round() as i64,
-    );
+/// Depth-cue thresholds on the normalised 0..=1 camera distance (0 = nearest):
+/// below `NEAR_T` edges are solid; below `MID_T` they go dashed; beyond, sparse dots. The near
+/// band is deliberately generous — a mesh's own body sits mid-range once limbs reach toward the
+/// camera, and dashing it fragments exactly what should read as one bright front grid.
+const NEAR_T: f64 = 0.5;
+const MID_T: f64 = 0.8;
+
+/// Draw one wireframe edge with depth cueing and depth-priority compositing (wireframe mode
+/// only; quad mode is pure shading — seam lines would turn an organic silhouette into noise).
+/// Depth is interpolated along the line, so a long edge fades gradually instead of banded per-edge.
+fn plot_edge(canvas: &mut Canvas, a: Proj, b: Proj, dmin: f64, dmax: f64) {
+    let dx = (b.col - a.col).round() as i64;
+    let dy = (b.row - a.row).round() as i64;
+    let glyph = slope_char(dx, dy);
     bresenham(
         a.col.round() as i64,
         a.row.round() as i64,
         b.col.round() as i64,
         b.row.round() as i64,
-        |x, y, _| canvas.plot(x, y, ch),
+        |x, y, step, progress| {
+            let depth = a.depth + (b.depth - a.depth) * progress;
+            let tier = tier_of(depth_t(depth, dmin, dmax));
+            // Tier gates which cells get ink: solid near, dashed mid, sparse far.
+            let plot = match tier {
+                0 => true,
+                1 => step % 2 == 0,
+                _ => step % 3 == 0,
+            };
+            if !plot {
+                return;
+            }
+            // Far edges lose direction but read as the receding layer.
+            let ch = if tier == 2 { '.' } else { glyph };
+            canvas.plot_stroke(x, y, ch, tier);
+        },
     );
+}
+
+/// Normalised camera distance: 0 at the nearest vertex of this mesh, 1 at the farthest.
+fn depth_t(depth: f64, dmin: f64, dmax: f64) -> f64 {
+    if (dmax - dmin).abs() < 1e-9 {
+        return 0.0; // flat mesh: everything reads as near
+    }
+    ((depth - dmin) / (dmax - dmin)).clamp(0.0, 1.0)
+}
+
+/// Tier index (0/1/2 = Near/Mid/Far) for a normalised depth — the glyph and dash gates agree
+/// with [`Tier`] via this one mapping.
+fn tier_of(t: f64) -> u8 {
+    if t < NEAR_T {
+        0
+    } else if t < MID_T {
+        1
+    } else {
+        2
+    }
 }
 
 /// Edge glyph by slope: flat → `-`, steep → `|`, else `/` or `\`.
@@ -266,17 +392,17 @@ fn slope_char(dx: i64, dy: i64) -> char {
     }
 }
 
-/// Bresenham walk from (x0,y0) to (x1,y1), visiting every cell with its progress `t` in 0..=1.
-fn bresenham(x0: i64, y0: i64, x1: i64, y1: i64, mut visit: impl FnMut(i64, i64, f64)) {
+/// Bresenham walk from (x0,y0) to (x1,y1): every visited cell with its step index and progress.
+fn bresenham(x0: i64, y0: i64, x1: i64, y1: i64, mut visit: impl FnMut(i64, i64, usize, f64)) {
     let dx = (x1 - x0).abs();
     let dy = -(y1 - y0).abs();
     let sx = if x0 < x1 { 1 } else { -1 };
     let sy = if y0 < y1 { 1 } else { -1 };
     let mut err = dx + dy;
     let steps = dx.max(-dy).max(1) as f64;
-    let (mut x, mut y, mut k) = (x0, y0, 0.0);
+    let (mut x, mut y, mut k) = (x0, y0, 0usize);
     loop {
-        visit(x, y, (k / steps).min(1.0));
+        visit(x, y, k, (k as f64 / steps).min(1.0));
         if x == x1 && y == y1 {
             break;
         }
@@ -284,12 +410,12 @@ fn bresenham(x0: i64, y0: i64, x1: i64, y1: i64, mut visit: impl FnMut(i64, i64,
         if e2 >= dy && x != x1 {
             err += dy;
             x += sx;
-            k += 1.0;
+            k += 1;
         }
         if e2 <= dx && y != y1 {
             err += dx;
             y += sy;
-            k += 1.0;
+            k += 1;
         }
     }
 }
@@ -360,8 +486,9 @@ fn edge(u: Proj, v: Proj, p: Proj) -> f64 {
     (v.col - u.col) * (p.row - u.row) - (v.row - u.row) * (p.col - u.col)
 }
 
-/// Cut blank margins so the mesh sits tight in the pane; None when nothing was drawn.
-fn trim(canvas: &Canvas) -> Option<Vec<String>> {
+/// Cut blank margins so the mesh sits tight in the pane; None when nothing was drawn. Each kept
+/// cell carries its depth tier (quad-mesh fills are uniformly [`Tier::Near`] — no tint grid).
+fn trim(canvas: &Canvas) -> Option<StyledDrawing> {
     let (mut min_c, mut max_c) = (usize::MAX, 0usize);
     let (mut min_r, mut max_r) = (usize::MAX, 0usize);
     for (i, &ch) in canvas.cells.iter().enumerate() {
@@ -381,10 +508,17 @@ fn trim(canvas: &Canvas) -> Option<Vec<String>> {
     Some(
         (min_r..=max_r)
             .map(|r| {
-                let start = r * canvas.cols + min_c;
-                canvas.cells[start..start + width]
-                    .iter()
-                    .collect::<String>()
+                (min_c..min_c + width)
+                    .map(|c| {
+                        let i = r * canvas.cols + c;
+                        let tier = match canvas.tint.as_ref().and_then(|t| t.get(i)) {
+                            Some(2) => Tier::Far,
+                            Some(1) => Tier::Mid,
+                            _ => Tier::Near,
+                        };
+                        (canvas.cells[i], tier)
+                    })
+                    .collect()
             })
             .collect(),
     )
@@ -448,6 +582,53 @@ f 0 3 7 4";
         assert!(
             all.chars().any(|c| "-/|\\+.".contains(c)),
             "edge glyphs drawn:\n{all}"
+        );
+    }
+
+    #[test]
+    fn depth_cueing_fades_the_far_side_of_a_mesh() {
+        // The cube's back edges are the farthest geometry: they survive as sparse dots (the
+        // front grid stays solid), so both a marker and a dot must appear.
+        let drawing = render_styled(CUBE, 100, false).unwrap();
+        let cells: Vec<_> = drawing.iter().flatten().collect();
+        assert!(cells.iter().any(|(_, t)| *t == Tier::Far), "no far tier");
+        assert!(
+            cells.iter().any(|(c, _)| *c == '.'),
+            "far edges fade to dots"
+        );
+        assert!(
+            cells.iter().any(|(c, _)| *c == '+' || matches!(c, '-' | '|' | '/' | '\\')),
+            "near edges stay solid glyphs"
+        );
+    }
+
+    #[test]
+    fn nearer_strokes_win_a_cell_and_vertex_markers_are_protected() {
+        let mut c = Canvas::new(4, 2, false);
+        // A nearer stroke overwrites a farther one in the same cell…
+        c.plot_stroke(0, 0, '.', 2);
+        c.plot_stroke(0, 0, '|', 0);
+        assert_eq!(c.cells[0], '|', "near wins");
+        // …while a farther stroke never clobbers what is already there.
+        c.plot_stroke(1, 0, '/', 1);
+        c.plot_stroke(1, 0, '\\', 2);
+        assert_eq!(c.cells[1], '/', "far keeps");
+        // Vertex markers survive same-or-farther strokes (they are the anchors).
+        c.plot_vertex(2, 0, '+', 2);
+        c.plot_stroke(2, 0, '-', 2);
+        assert_eq!(c.cells[2], '+', "marker protected");
+    }
+
+    #[test]
+    fn render_is_the_glyph_projection_of_render_styled() {
+        let styled = render_styled(CUBE, 100, false).unwrap();
+        let plain = render(CUBE, 100, false).unwrap();
+        assert_eq!(
+            plain,
+            styled
+                .iter()
+                .map(|row| row.iter().map(|(ch, _)| *ch).collect::<String>())
+                .collect::<Vec<_>>()
         );
     }
 

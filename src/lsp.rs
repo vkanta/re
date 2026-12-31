@@ -128,13 +128,14 @@ mod tests {
     }
 
     #[test]
-    fn python_has_two_candidates_pyright_then_pylsp() {
+    fn python_has_three_candidates_py_analyzer_first() {
         // Regression: `.py` used to resolve to pyright only — a machine with just pylsp
-        // (or neither) silently got no diagnostics. Both must be offered, best first.
+        // (or neither) silently got no diagnostics. All are offered, best first: py-analyzer
+        // (never-stale diagnostics, see ../py-analyzer), then the type checkers.
         let cfg = LspConfig::default();
         let cands = candidates_for(Path::new("x.py"), &cfg);
         let cmds: Vec<&str> = cands.iter().map(|s| s.command.as_str()).collect();
-        assert_eq!(cmds, vec!["pyright-langserver", "pylsp"]);
+        assert_eq!(cmds, vec!["py-analyzer", "pyright-langserver", "pylsp"]);
         // Other extensions keep a single candidate.
         assert_eq!(candidates_for(Path::new("x.rs"), &cfg).len(), 1);
     }

@@ -38,6 +38,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `@`-mentioning an image file no longer reports it as "skipped: binary" — it is handed to the vision path
   and reported as attached image content.
 
+- **Wireframe quality: depth cueing, depth-priority compositing, per-tier colour.** The three tricks that
+  make merman's diagrams read cleanly, adapted to true diagonals (a projected 3D edge has no orthogonal
+  route): edges fade with camera distance — near solid slope glyphs, mid dashed, far sparse dots — so the
+  front grid pops instead of merging into a wire mess; strokes composite per cell by depth (nearer wins,
+  vertex markers protected) rather than last-write-wins, keeping front lines unbroken; and `wireframe`
+  fences now reach the transcript as `(glyph, tier)` cells coloured accent / body / muted by proximity.
+  Vertex `+` anchors follow the same rule — only near vertices are marked, because on a dense mesh every
+  joint would otherwise become polka (merman's sparse diagrams can afford `┼`-style junction glyphs; a
+  projected mesh cannot). Quad-mesh shading is untouched.
+
+- **`py-analyzer` leads `.py` when it is on `$PATH`.** A diagnostics-only Rust language server (sibling
+  project `../py-analyzer`) built around the property rust-analyzer has and push-only servers lack: disk is
+  its source of truth — every analysis re-reads the file, a background mtime watcher republishes after edits
+  made behind the server's back, and `textDocument/diagnostic` pulls are always fresh — so sidebar counts can
+  no longer go stale after tool-driven edits. pyright/pylsp remain as fallbacks (re tries candidates in order,
+  first one on `$PATH` wins), and a `[lsp.commands.py]` override still takes precedence over all three.
+
 ## [0.10.0] - 2026-12-24
 
 ### Added

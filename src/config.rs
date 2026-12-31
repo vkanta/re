@@ -87,7 +87,7 @@ pub struct CopilotConfig {
 /// Language Server Protocol integration. Auto-enabled by default: when a file is written or
 /// edited and a matching language server binary is on `$PATH`, re starts it lazily, feeds it
 /// the file and collects diagnostics (shown in the sidebar's LSP section). The built-in table
-/// covers Rust (`rust-analyzer`), Python (`pyright-langserver`/`pylsp`) and JS/TS
+/// covers Rust (`rust-analyzer`), Python (`py-analyzer`/`pyright-langserver`/`pylsp`) and JS/TS
 /// (`typescript-language-server`); `[lsp.commands]` overrides commands per file extension.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
