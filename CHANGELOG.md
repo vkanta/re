@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-01
+
 ### Added
 
 - **Native wireframe & quad-mesh rendering.** Two new fence languages draw 3D meshes as terminal art: a
@@ -48,15 +50,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   joint would otherwise become polka (merman's sparse diagrams can afford `┼`-style junction glyphs; a
   projected mesh cannot). Quad-mesh shading is untouched.
 
-- **`py-analyzer` leads `.py` when it is on `$PATH`.** A diagnostics-only Rust language server (sibling
-  project `../py-analyzer`) built around the property rust-analyzer has and push-only servers lack: disk is
+- **`py-analyzer` leads `.py` when it is on `$PATH`.** A diagnostics-only Rust language server
+  ([vkanta/py-analyzer](https://github.com/vkanta/py-analyzer)) built around the property rust-analyzer has and push-only servers lack: disk is
   its source of truth — every analysis re-reads the file, a background mtime watcher republishes after edits
   made behind the server's back, and `textDocument/diagnostic` pulls are always fresh — so sidebar counts can
   no longer go stale after tool-driven edits. pyright/pylsp remain as fallbacks (re tries candidates in order,
   first one on `$PATH` wins), and a `[lsp.commands.py]` override still takes precedence over all three.
 
-- **`go-analyzer` leads `.go` when it is on `$PATH`.** The Go sibling of py-analyzer (project `../go-analyzer`,
-  same architecture line for line): unused imports and duplicate package-level declarations are reported as the
+- **`go-analyzer` leads `.go` when it is on `$PATH`.** The Go sibling of py-analyzer
+  ([vkanta/go-analyzer](https://github.com/vkanta/go-analyzer), same architecture line for line): unused imports and duplicate package-level declarations are reported as the
   compile errors they are in real Go, bare statement-initial `append(...)` as the classic lost-growth bug, plus
   lexer-level syntax errors — all with the same never-stale freshness guarantee. gopls remains as the
   full-featured fallback, and a `[lsp.commands.go]` override takes precedence over both.
