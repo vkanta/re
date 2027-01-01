@@ -240,6 +240,18 @@ Example:
 
 ## LSP (diagnostics)
 
+- **[py-analyzer](https://github.com/vkanta/py-analyzer)** — a diagnostics-only Python language
+  server in Rust that leads `.py` when it is on `$PATH`. Its point is freshness: disk is the
+  source of truth, every analysis re-reads the file and a background watcher republishes after
+  edits made behind the server's back, so its counts never go stale behind tool-driven edits. It
+  reports syntax errors plus `== None` comparisons, mutable defaults, bare excepts, duplicate
+  defs and unused imports; pyright/pylsp remain as full type-checking fallbacks.
+- **[go-analyzer](https://github.com/vkanta/go-analyzer)** — the Go sibling of the same project,
+  leading `.go` when installed, with the same disk-is-truth freshness guarantee. It reports
+  lexer-level syntax errors plus unused imports and duplicate package-level declarations (compile
+  errors in real Go) and flags a bare statement-initial `append(...)` as a warning; gopls remains
+  as the full-featured fallback.
+
 Enabled by default (`[lsp].enabled = true`). When the model writes or edits a file and a
 matching language server binary is on `$PATH`, `re` starts it lazily, feeds it the file and
 collects its diagnostics — the sidebar's **LSP** section lists each running server with a
@@ -248,9 +260,9 @@ status dot (`●` ok / `○` down) and a `⚠N` count of reported problems. Buil
 | files | server command |
 | --- | --- |
 | `.rs` | `rust-analyzer` |
-| `.py`, `.pyi` | `pyright-langserver --stdio` (falls back to `pylsp`) |
+| `.py`, `.pyi` | `py-analyzer` leads when installed, else `pyright-langserver --stdio` (falls back to `pylsp`) |
 | `.ts` `.tsx` `.js` `.jsx` `.mjs` `.cjs` | `tsc --lsp --stdio` (TypeScript 7's native server), else `typescript-language-server --stdio` |
-| `.go` | `gopls` |
+| `.go` | `go-analyzer` leads when installed, else `gopls` |
 | `.java` | `jdtls` (Eclipse JDT LS; needs a JDK 17+ on `$PATH`) |
 | `.css` `.scss` `.less` | `vscode-css-language-server --stdio` |
 | `.html` `.htm` | `vscode-html-language-server --stdio` |
@@ -269,10 +281,11 @@ Servers only start when a matching file actually changes — including edits mad
 `bash` tool (`sed`, `tee`, code generators…): after every bash command re scans source files
 for mtime/size changes and syncs whichever ones moved, so language servers never fall behind
 just because an edit didn't go through `write`/`edit`. An unrelated workspace never pays the
-startup cost. Candidates are tried in order: for `.py` that means `pyright-langserver`
-first, then `pylsp` — having only one of them installed is enough. When **no** candidate binary
+startup cost. Candidates are tried in order: for `.py` that means `py-analyzer` first when it is
+installed, then `pyright-langserver`, then `pylsp`; for `.go`, `go-analyzer` then `gopls` — having
+only one of them installed is enough. When **no** candidate binary
 is on `$PATH`, nothing starts silently: the sidebar shows an actionable hint instead
-(`⚠ py: install pyright-langserver/pylsp`) and the reason lands in `re.log`. Diagnostics are
+(`⚠ py: install py-analyzer/pyright-langserver/pylsp`) and the reason lands in `re.log`. Diagnostics are
 collected both ways servers deliver them — pushed (`textDocument/publishDiagnostics`) and
 pulled (`textDocument/diagnostic`, for servers that advertise a `diagnosticProvider` like
 rust-analyzer) — so the counts stay accurate regardless of server style. A server that asks
